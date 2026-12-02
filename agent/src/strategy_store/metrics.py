@@ -26,21 +26,44 @@ def has_decay_inputs(metrics: dict[str, float | None]) -> bool:
     return any(metrics.get(key) is not None for key in _DECAY_INPUT_KEYS)
 
 
+def decay_inputs(metrics: dict[str, float | None]) -> dict[str, float | None]:
+    """Return the ``DecayEvaluator.evaluate_decay`` keyword arguments for ``metrics``.
+
+    When ``sharpe_ratio`` is available the absolute rolling Sharpe is left
+    out: classifying the absolute level against fixed thresholds would flag
+    a strategy whose Sharpe has always sat below ``sharpe_healthy``, and pass
+    one that fell sharply but stayed above it. The absolute Sharpe is used
+    only when the history cannot support a baseline comparison.
+    """
+    sharpe_ratio = metrics.get("sharpe_ratio")
+    return {
+        "ic_ratio": metrics.get("ic_ratio"),
+        "ir": metrics.get("rolling_ir"),
+        "ic_positive_ratio": metrics.get("ic_positive_ratio"),
+        "sharpe": metrics.get("rolling_sharpe") if sharpe_ratio is None else None,
+        "sharpe_ratio": sharpe_ratio,
+    }
+
+
 def compute_decay_metrics(
     bench_history: list[Any],
 ) -> dict[str, float | None]:
     """Compute baseline and rolling metrics from bench history.
 
     For factor artifacts: uses ``ic_mean`` to compute baseline/rolling IC metrics.
-    For strategy artifacts: uses ``sharpe`` to compute rolling Sharpe.
+    For strategy artifacts: uses ``sharpe`` to compute baseline/rolling Sharpe
+    and their ratio.
 
     ``bench_history`` is expected to be newest-first (as returned by the store);
     it is reversed internally to chronological order before computation.
 
     Returns:
         Dict with keys: ``baseline_ic_mean``, ``rolling_ic_mean``, ``ic_ratio``,
-        ``rolling_ir``, ``ic_positive_ratio``, ``rolling_sharpe``, ``baseline_sharpe``.
+        ``rolling_ir``, ``ic_positive_ratio``, ``rolling_sharpe``, ``baseline_sharpe``,
+        ``sharpe_ratio``.
         Values are ``None`` when insufficient data (< 3 finite entries).
+        ``ic_ratio`` and ``sharpe_ratio`` also need a positive baseline and
+        disjoint baseline/rolling windows (at least 10 finite entries).
         NaN and infinities are treated as missing observations, like ``None``.
     """
     result: dict[str, float | None] = {
@@ -51,6 +74,7 @@ def compute_decay_metrics(
         "ic_positive_ratio": None,
         "rolling_sharpe": None,
         "baseline_sharpe": None,
+        "sharpe_ratio": None,
     }
 
     chronological = list(reversed(bench_history))
@@ -99,11 +123,18 @@ def compute_decay_metrics(
         result["ic_positive_ratio"] = round(positive_count / len(ic_values), 4)
 
     if has_sharpe:
-        result["baseline_sharpe"] = round(
-            sum(sharpe_values[:5]) / len(sharpe_values[:5]), 6
-        )
-        result["rolling_sharpe"] = round(
-            sum(sharpe_values[-5:]) / len(sharpe_values[-5:]), 6
-        )
+        baseline_sharpes = sharpe_values[:5]
+        rolling_sharpes = sharpe_values[-5:]
+        baseline_sharpe = sum(baseline_sharpes) / len(baseline_sharpes)
+        rolling_sharpe = sum(rolling_sharpes) / len(rolling_sharpes)
+
+        result["baseline_sharpe"] = round(baseline_sharpe, 6)
+        result["rolling_sharpe"] = round(rolling_sharpe, 6)
+
+        # Same guards as ic_ratio: overlapping windows dilute the change, and
+        # a negative baseline turns a deeper loss into a ratio above 1.
+        disjoint = len(sharpe_values) >= len(baseline_sharpes) + len(rolling_sharpes)
+        if baseline_sharpe > 0 and disjoint:
+            result["sharpe_ratio"] = round(rolling_sharpe / baseline_sharpe, 4)
 
     return result

@@ -17,7 +17,10 @@ Each metric is evaluated independently. The **worst** signal across all provided
 | IC Ratio (rolling/baseline) | > 0.7 | 0.5 – 0.7 | 0.3 – 0.5 | < 0.3 |
 | IR (rolling window) | > 1.0 | 0.5 – 1.0 | 0.1 – 0.5 | < 0.1 |
 | IC Positive Ratio | > 55% | 45% – 55% | 35% – 45% | < 35% |
-| Sharpe (strategy only) | > 1.0 | 0.5 – 1.0 | 0.0 – 0.5 | < 0.0 |
+| Sharpe Ratio (rolling/baseline, strategy only) | > 0.7 | 0.5 – 0.7 | 0.3 – 0.5 | < 0.3 |
+| Sharpe (strategy only, fallback) | > 1.0 | 0.5 – 1.0 | 0.0 – 0.5 | < 0.0 |
+
+> Note: A strategy is judged by its Sharpe ratio. The absolute Sharpe row applies only when the ratio is unavailable: fewer than 10 finite Sharpe entries, or a baseline Sharpe at or below 0.
 
 ## State Transition Rules
 
@@ -37,9 +40,12 @@ Each metric is evaluated independently. The **worst** signal across all provided
 
 ## Baseline Calculation
 
-- Baseline IC mean = average of all `bench_history` entries with `bench_type='initial'` or the first 5 `periodic` entries
-- Rolling IC mean = average of the most recent N entries (configurable via `rolling_window_days`)
-- IC ratio = rolling_ic_mean / baseline_ic_mean
+Both tools read the newest `initial` and `periodic` bench entries (10 for `sdm_status(action="decay_check")`, 20 for `sdm_decay_scan`) and skip non-finite values.
+
+- Baseline = average of the oldest 5 of those entries
+- Rolling = average of the most recent 5 entries
+- IC ratio = rolling_ic_mean / baseline_ic_mean; Sharpe ratio = rolling_sharpe / baseline_sharpe
+- Both ratios need at least 10 finite entries, so the two windows do not overlap, and a positive baseline
 
 ## Configuration
 

@@ -86,14 +86,16 @@ Factor decay and strategy decay use different primary signals:
 
 | Aspect | Factor Decay | Strategy Decay |
 |--------|-------------|----------------|
-| Primary metric | IC ratio (rolling / baseline) | Sharpe ratio (rolling window) |
+| Primary metric | IC ratio (rolling / baseline) | Sharpe ratio (rolling / baseline) |
 | What decays | Predictive power of the factor | Risk-adjusted return of the strategy |
 | Detection speed | Fast (IC is computed per period) | Slower (Sharpe requires return accumulation) |
-| Additional signals | IC positive ratio drop | Drawdown depth increase, win rate drop, trade frequency change |
+| Additional signals | IC positive ratio drop | Planned: drawdown depth increase, win rate drop, trade frequency change |
 
 ### 2.2 Strategy-Specific Decay Signals
 
-Beyond the Sharpe ratio, monitor these additional signals for strategy decay:
+> Note: Planned, not implemented. `sdm_decay_scan` and `sdm_status(action="decay_check")` do not evaluate these signals yet.
+
+Beyond the Sharpe ratio, these additional signals indicate strategy decay:
 
 | Signal | Description | Threshold |
 |--------|-------------|-----------|
@@ -104,22 +106,17 @@ Beyond the Sharpe ratio, monitor these additional signals for strategy decay:
 
 ### 2.3 Strategy State Transition Rules
 
-Strategy artifacts use the same state machine as factor artifacts but with strategy-specific transition conditions:
-
-```
-active -> monitoring:  rolling Sharpe < 0.5 for 3 consecutive monitoring periods
-monitoring -> decayed: rolling Sharpe < 0.0 for 2 additional consecutive periods
-decayed -> disabled:   negative Sharpe for 3 monitoring periods
-monitoring -> active:  rolling Sharpe > 1.0 for 2 consecutive periods (recovery)
-```
+Strategy artifacts use the same state machine and signal counts as factor artifacts. The signal comes from the Sharpe ratio (rolling / baseline, thresholds 0.7 / 0.5 / 0.3, as for the IC ratio). The absolute rolling Sharpe (thresholds 1.0 / 0.5 / 0.0) is used instead only when the ratio is unavailable: fewer than 10 finite Sharpe entries, or a baseline Sharpe at or below 0.
 
 | Transition | Condition | Consecutive Requirement |
 |------------|-----------|------------------------|
-| active -> monitoring | Rolling Sharpe < 0.5 OR Max DD > 25% | 3 consecutive monitoring periods |
-| monitoring -> decayed | Rolling Sharpe < 0.0 OR Max DD > 40% | 2 additional consecutive periods |
-| monitoring -> active | Rolling Sharpe > 1.0 AND Max DD < 15% | 2 consecutive periods (recovery) |
-| decayed -> disabled | Rolling Sharpe < 0.0 | 3 monitoring periods |
+| active -> monitoring | WARNING or worse | 3 consecutive readings |
+| monitoring -> decayed | DECAYED or worse | 2 consecutive readings |
+| monitoring -> active | HEALTHY | 1 reading (recovery) |
+| decayed -> disabled | CRITICAL | 3 consecutive readings |
 | disabled -> active | Manual enable via `sdm_status(action="enable")` | -- |
+
+> Note: Planned, not implemented: max drawdown conditions and a 2-reading recovery rule.
 
 ### 2.4 Combined Metric Evaluation
 
@@ -161,6 +158,8 @@ When comparing a strategy against a benchmark, compute:
 A strategy with positive excess return and Information Ratio > 0.5 provides value beyond the benchmark.
 
 ## 4. Rolling Window Configuration
+
+> Note: Planned, not implemented. Decay currently compares the oldest and the most recent 5 bench entries (see `decay_thresholds.md`); the windows and minimum trade counts below are not applied.
 
 The rolling window for strategy decay monitoring should match the strategy's rebalance frequency.
 
