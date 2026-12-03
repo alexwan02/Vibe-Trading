@@ -54,6 +54,9 @@ class BenchUniverse:
         column_sources: Prefixed column families this universe can attach.
         sector_attach: Attaches a ``sector`` frame when a selected alpha
             requires one and the loader did not provide it.
+        cache_tag: Extra panel-cache key component for a panel that depends
+            on more than the window (local files, a user config). ``None``
+            keys the cache on the universe and window only.
     """
 
     key: str
@@ -63,6 +66,7 @@ class BenchUniverse:
     load: PanelLoader | None = None
     column_sources: tuple[ColumnSource, ...] = field(default_factory=tuple)
     sector_attach: SectorAttach | None = None
+    cache_tag: Callable[[], str] | None = None
 
     @property
     def single_asset(self) -> bool:

@@ -1908,6 +1908,7 @@
       "csi300": "CSI 300 (China A)",
       "sp500": "S&P 500 (EE. UU.)",
       "nifty100": "NIFTY 100 (India)",
+      "hk-local": "Hong Kong (puente de datos local)",
       "btc-usdt": "BTC-USDT (Cripto)",
       "equity_cn": "Acciones A de China",
       "equity_us": "Acciones de EE. UU.",
@@ -2585,6 +2586,8 @@
     "ready_tushare_ready": "Tushare configurado. CSI 300 también necesita permisos de precios diarios, ajustes y componentes históricos.",
     "ready_tushare_token_missing": "CSI 300 necesita un token de Tushare y permisos de datos. Configúralos o elige S&P 500.",
     "ready_tushare_dependency_missing": "Instala Tushare o elige S&P 500.",
+    "ready_local_bridge_ready": "Usa las fuentes .HK configuradas en tu puente de datos local. La disponibilidad se comprueba al ejecutar la tarea.",
+    "ready_local_bridge_missing": "Hong Kong necesita fuentes .HK en ~/.vibe-trading/data-bridge/config.yaml.",
     "ready_single_asset": "{{universe}} es un solo activo; el IC transversal necesita un universo de acciones. Elige un universo de acciones.",
     "stage_loading_data": "Cargando universo e historial de precios…",
     "stage_preparing_returns": "Preparando rentabilidades futuras…",
@@ -2600,7 +2603,7 @@
     "survivorshipBias": "Se usan los componentes actuales del índice; los resultados históricos tienen sesgo de supervivencia.",
     "degradedUniverse": "No se obtuvo la lista del índice; esta ejecución usa un universo alternativo más pequeño y declarado.",
     "selectedFactor": "Factor seleccionado: {{id}}. Solo se evaluará este factor.",
-    "fundamentalsRequirement": "Los factores fundamentales necesitan estados SEC seguros en el tiempo y un universo de acciones de EE. UU. (S&P 500).",
+    "fundamentalsRequirement": "Los factores fundamentales necesitan estados seguros en el tiempo: SEC con S&P 500, o archivos de fundamentales de tu puente de datos local con Hong Kong (hk-local).",
     "noEvaluableFactors": "No se pudo evaluar ningún factor. Amplía el historial y comprueba los campos requeridos y el universo de acciones."
   },
   "customProviders": {

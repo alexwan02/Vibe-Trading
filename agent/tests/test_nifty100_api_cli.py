@@ -74,8 +74,8 @@ def client():
 
 def test_core_api_and_cli_universe_contracts_derive_from_the_registry():
     # API accepts BTC only to return its existing explicit single-asset error.
-    assert list(BENCH_UNIVERSES) == ["csi300", "sp500", "nifty100", "btc-usdt"]
-    assert cli._UNIVERSE_CHOICES == panel_universe_keys() == ["csi300", "sp500", "nifty100"]
+    assert list(BENCH_UNIVERSES) == ["csi300", "sp500", "nifty100", "hk-local", "btc-usdt"]
+    assert cli._UNIVERSE_CHOICES == panel_universe_keys() == ["csi300", "sp500", "nifty100", "hk-local"]
     assert cli._LIST_UNIVERSE_ALIASES == metadata_aliases()
     assert cli._LIST_UNIVERSE_ALIASES["nifty100"] == "equity_in"
     assert "nifty100" not in api._VALID_UNIVERSES  # benchmark alias, not metadata
@@ -364,7 +364,7 @@ def test_cli_outputs_do_not_expose_constituent_exception_details(
         (
             "alpha_bench",
             "csi300 | sp500. btc-usdt is single-asset and is rejected before "
-            "data loading. Alphas requiring fund:* SEC filings need sp500; "
+            "data loading. Alphas requiring fund:* inputs need sp500; "
             "elsewhere they are excluded.",
         ),
         (
@@ -385,7 +385,10 @@ def test_discovered_tool_schemas_advertise_nifty100_without_changing_old_descrip
     assert tool_name in discovered.tool_names
     field = definitions[tool_name]["parameters"]["properties"]["universe"]
     description = field["description"]
-    assert description.replace(" | nifty100", "") == previous_description
+    assert (
+        description.replace(" | nifty100", "").replace(" | hk-local", "").replace(", hk-local", "")
+        == previous_description
+    )
     advertised = description.split(".", 1)[0].split(" | ")
     assert advertised == cli._UNIVERSE_CHOICES
     assert set(advertised) == set(BENCH_UNIVERSES) - set(single_asset_keys())
