@@ -1,4 +1,4 @@
-"""Column sources a universe can carry: SEC fundamentals, CN valuation, CN sector.
+"""Column sources a universe can carry: SEC and bridge fundamentals, CN valuation, CN sector.
 
 Each source attaches its columns to a copy of the price panel after the
 panel cache, so enrichment never enters the pickled price data. A universe
@@ -158,5 +158,30 @@ def attach_cn_sector(enriched: dict, panel: dict, start: str, end: str) -> dict:
     return enriched
 
 
+def attach_bridge_fundamentals(
+    enriched: dict, panel: dict, columns: list[str], start: str, end: str
+) -> dict:
+    """Leave ``fund:*`` columns the local data bridge does not carry absent.
+
+    The bridge's fundamentals enter the panel when it is loaded. A declared
+    field missing here is one no configured file holds, so the declaring
+    alphas SkipAlpha instead of falling back to SEC filings, which do not
+    cover Hong Kong listings.
+
+    Args:
+        enriched: Panel copy being extended.
+        panel: Observed price panel.
+        columns: Declared ``fund:*`` columns the panel lacks.
+        start: Period start (YYYY-MM-DD).
+        end: Period end (YYYY-MM-DD).
+
+    Returns:
+        ``enriched`` unchanged.
+    """
+    logger.info("local data bridge: no fundamentals file holds %s", ", ".join(columns))
+    return enriched
+
+
 SEC_FUNDAMENTALS = ColumnSource(prefix="fund:", provider="SEC US filings", attach=attach_sec_fundamentals)
 CN_VALUATION = ColumnSource(prefix="val:", provider="tushare daily_basic", attach=attach_cn_valuation)
+BRIDGE_FUNDAMENTALS = ColumnSource(prefix="fund:", provider="local data bridge", attach=attach_bridge_fundamentals)

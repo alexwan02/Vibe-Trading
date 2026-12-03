@@ -2574,7 +2574,7 @@ export interface AlphaBenchRequest {
 }
 
 export interface AlphaReadiness {
-  universes: Record<string, { ready: boolean; reason: "public_data" | "tushare_ready" | "tushare_token_missing" | "tushare_dependency_missing" | "single_asset"; description?: string; metadata_tag: string }>;
+  universes: Record<string, { ready: boolean; reason: "public_data" | "tushare_ready" | "tushare_token_missing" | "tushare_dependency_missing" | "local_bridge_ready" | "local_bridge_missing" | "single_asset"; description?: string; metadata_tag: string }>;
   zoo_counts: Record<string, number>;
 }
 
@@ -2600,7 +2600,7 @@ export interface AlphaDataMeta {
   fetched_instruments?: number;
   requested_instruments?: number;
   missing_instruments?: string[];
-  survivorship_bias?: boolean;
+  survivorship_bias?: boolean | null;
   degraded?: boolean;
 }
 

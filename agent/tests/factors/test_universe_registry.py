@@ -73,21 +73,21 @@ def test_readiness_is_read_where_the_module_reads_it(monkeypatch: pytest.MonkeyP
 
 
 def test_lookups_partition_the_table() -> None:
-    assert panel_universe_keys() == ["csi300", "sp500", "nifty100"]
+    assert panel_universe_keys() == ["csi300", "sp500", "nifty100", "hk-local"]
     assert single_asset_keys() == ["btc-usdt"]
     assert metadata_aliases() == {
         "csi300": "equity_cn", "sp500": "equity_us",
-        "nifty100": "equity_in", "btc-usdt": "crypto",
+        "nifty100": "equity_in", "hk-local": "equity_hk", "btc-usdt": "crypto",
     }
-    assert fundamental_keys() == ["sp500"]
-    assert fundamental_source_note() == "SEC US filings (sp500)"
+    assert fundamental_keys() == ["sp500", "hk-local"]
+    assert fundamental_source_note() == "SEC US filings / local data bridge (sp500, hk-local)"
 
 
 def test_get_panel_universe_rejects_single_asset_and_unknown_keys() -> None:
     assert get_panel_universe("sp500") is BENCH_UNIVERSES["sp500"]
-    with pytest.raises(ValueError, match=r"^btc-usdt is single-asset; .*csi300, sp500, nifty100\.$"):
+    with pytest.raises(ValueError, match=r"^btc-usdt is single-asset; .*csi300, sp500, nifty100, hk-local\.$"):
         get_panel_universe("btc-usdt")
-    with pytest.raises(ValueError, match=r"universe 'hsi' not recognized; expected one of \['csi300', 'nifty100', 'sp500'\]"):
+    with pytest.raises(ValueError, match=r"universe 'hsi' not recognized; expected one of \['csi300', 'hk-local', 'nifty100', 'sp500'\]"):
         get_panel_universe("hsi")
 
 
@@ -123,8 +123,10 @@ def test_a_new_universe_with_its_own_fundamentals_needs_no_surface_edits(
     assert "hk_panel" in panel_universe_keys()
     assert readiness_map()["hk_panel"] == {"ready": True, "reason": "public_data", "metadata_tag": "equity_hk"}
     assert metadata_aliases()["hk_panel"] == "equity_hk"
-    assert fundamental_keys() == ["sp500", "hk_panel"]
-    assert fundamental_source_note() == "SEC US filings / HKEX filings (sp500, hk_panel)"
+    assert fundamental_keys() == ["sp500", "hk-local", "hk_panel"]
+    assert fundamental_source_note() == (
+        "SEC US filings / local data bridge / HKEX filings (sp500, hk-local, hk_panel)"
+    )
     assert BenchRequest(zoo="alpha101", universe="hk_panel", period="2024-2024").universe == "hk_panel"
 
     # Its fundamentals are served, so nothing is excluded and enrich uses its source.
@@ -152,9 +154,9 @@ def test_split_validate_and_enrich_agree_for_every_key(key: str) -> None:
     # What split keeps, validate accepts; what it excludes, validate refuses.
     assert validate_data_requirements(_ALPHAS, kept, key) == (["fund:roe"] if serves_fund else [])
     if excluded:
-        with pytest.raises(ValueError, match="Choose the S&P 500 universe"):
+        with pytest.raises(ValueError, match=r"Choose the S&P 500 or Hong Kong \(local data bridge\) universe"):
             validate_data_requirements(_ALPHAS, excluded, key)
-        with pytest.raises(ValueError, match="Choose the S&P 500 universe"):
+        with pytest.raises(ValueError, match=r"Choose the S&P 500 or Hong Kong \(local data bridge\) universe"):
             enrich_panel(_ALPHAS, excluded, _panel(), key, "2024-01-01", "2024-12-31")
     # A price-only selection is never copied or enriched.
     panel = _panel()
@@ -173,5 +175,5 @@ def test_removing_a_source_moves_all_three_steps_together(monkeypatch: pytest.Mo
         validate_data_requirements(_ALPHAS, ["fund_alpha"], "sp500")
     with pytest.raises(ValueError, match="Fundamental factor evaluation"):
         enrich_panel(_ALPHAS, ["fund_alpha"], _panel(), "sp500", "2024-01-01", "2024-12-31")
-    assert fundamental_keys() == []
+    assert fundamental_keys() == ["hk-local"]
     assert "'sp500' universe cannot serve them" in fundamental_exclusion_error(1, "sp500")
