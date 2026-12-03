@@ -1989,6 +1989,7 @@
       "csi300": "CSI 300 (Çin A hisseleri)",
       "sp500": "S&P 500 (ABD)",
       "nifty100": "NIFTY 100 (Hindistan)",
+      "hk-local": "Hong Kong (yerel veri köprüsü)",
       "btc-usdt": "BTC-USDT (Kripto)",
       "equity_cn": "Çin A hisseleri",
       "equity_us": "ABD hisseleri",
@@ -2695,6 +2696,8 @@
     "ready_tushare_ready": "Tushare yapılandırılmış. CSI 300 ayrıca günlük veri, düzeltme faktörü ve tarihsel bileşen izinleri gerektirir.",
     "ready_tushare_token_missing": "CSI 300 için Tushare belirteci ve veri izinleri gerekir. Ayarlar’da yapılandırın veya S&P 500 kullanın.",
     "ready_tushare_dependency_missing": "Tushare bağımlılığını yükleyin veya S&P 500 kullanın.",
+    "ready_local_bridge_ready": "Yerel veri köprünüzde yapılandırılmış .HK kaynaklarını kullanır. Kullanılabilirlik görev çalışırken kontrol edilir.",
+    "ready_local_bridge_missing": "Hong Kong için ~/.vibe-trading/data-bridge/config.yaml içinde .HK kaynakları gerekir.",
     "ready_single_asset": "{{universe}} tek bir varlıktır; kesitsel IC bir hisse evreni gerektirir. Bir hisse evreni seçin.",
     "stage_loading_data": "Hisse evreni ve fiyat geçmişi yükleniyor…",
     "stage_preparing_returns": "İleri dönem getiriler hazırlanıyor…",
@@ -2710,7 +2713,7 @@
     "survivorshipBias": "Güncel endeks bileşenleri kullanılır; tarihsel sonuçlar hayatta kalma yanlılığı içerir.",
     "degradedUniverse": "Endeks listesi alınamadı; bu çalıştırma açıklanmış daha küçük bir yedek evren kullanır.",
     "selectedFactor": "Seçilen faktör: {{id}}. Yalnızca bu faktör değerlendirilecek.",
-    "fundamentalsRequirement": "Temel faktörler, o tarihte erişilebilir SEC finansal tablolarını ve bir ABD hisse evrenini (S&P 500) gerektirir.",
+    "fundamentalsRequirement": "Temel faktörler, o tarihte erişilebilir finansal tablolar gerektirir: S&P 500 ile SEC dosyaları veya Hong Kong (hk-local) ile yerel veri köprünüzdeki fundamentals dosyaları.",
     "noEvaluableFactors": "Hiçbir faktör değerlendirilemedi. Daha uzun geçmiş deneyin; faktörün gerekli alanlarını ve hisse evrenini kontrol edin."
   },
   "customProviders": {

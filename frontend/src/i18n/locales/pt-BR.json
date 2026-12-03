@@ -2027,6 +2027,7 @@
       "csi300": "CSI 300 (China A)",
       "sp500": "S&P 500 (EUA)",
       "nifty100": "NIFTY 100 (Índia)",
+      "hk-local": "Hong Kong (ponte de dados local)",
       "btc-usdt": "BTC-USDT (criptomoeda)",
       "equity_cn": "Ações A da China",
       "equity_us": "Ações dos EUA",
@@ -2695,6 +2696,8 @@
     "ready_tushare_ready": "Tushare configurado. CSI 300 também precisa de permissões para preços diários, ajustes e composição histórica.",
     "ready_tushare_token_missing": "CSI 300 precisa de token Tushare e permissões de dados. Configure-os ou escolha S&P 500.",
     "ready_tushare_dependency_missing": "Instale Tushare ou escolha S&P 500.",
+    "ready_local_bridge_ready": "Usa as fontes .HK configuradas na sua ponte de dados local. A disponibilidade é verificada quando a tarefa é executada.",
+    "ready_local_bridge_missing": "Hong Kong precisa de fontes .HK em ~/.vibe-trading/data-bridge/config.yaml.",
     "ready_single_asset": "{{universe}} é um único ativo; IC transversal exige um universo de ações. Escolha um universo de ações.",
     "stage_loading_data": "Carregando universo e histórico de preços…",
     "stage_preparing_returns": "Preparando retornos futuros…",
@@ -2710,7 +2713,7 @@
     "survivorshipBias": "Usa os componentes atuais do índice; os resultados históricos têm viés de sobrevivência.",
     "degradedUniverse": "A lista do índice não foi obtida; esta execução usa um universo alternativo menor e informado.",
     "selectedFactor": "Fator selecionado: {{id}}. Apenas este fator será avaliado.",
-    "fundamentalsRequirement": "Fatores fundamentalistas exigem demonstrações SEC sem dados futuros e um universo de ações dos EUA (S&P 500).",
+    "fundamentalsRequirement": "Fatores fundamentalistas exigem demonstrações sem dados futuros: SEC com S&P 500, ou arquivos de fundamentos da sua ponte de dados local com Hong Kong (hk-local).",
     "noEvaluableFactors": "Nenhum fator pôde ser avaliado. Amplie o histórico e verifique os campos necessários e o universo de ações."
   },
   "customProviders": {

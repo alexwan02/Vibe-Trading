@@ -146,6 +146,13 @@ it("does not submit a single-asset universe preselected by a bench link", async 
   expect(mock.submit).not.toHaveBeenCalled();
 });
 
+it("points a missing local data bridge at its config file, not Settings", async () => {
+  mock.readiness.mockResolvedValue({ universes: { ...READINESS.universes, "hk-local": { ready: false, reason: "local_bridge_missing", metadata_tag: "equity_hk" } }, zoo_counts: { alpha101: 101 } });
+  renderAt("/alpha-zoo/bench?universe=hk-local");
+  expect(await screen.findByText(/data-bridge\/config\.yaml/)).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Settings" })).not.toBeInTheDocument();
+});
+
 it("does not submit a single-asset universe restored from a saved compare draft", async () => {
   sessionStorage.setItem(`vibe-analysis-v1:${COMPARE_DRAFT}`, JSON.stringify({ idsText: "alpha101_001, alpha101_002", universe: "btc-usdt", period: "2020-2025", sort: "ir" }));
   renderAt("/alpha-zoo/compare?ids=alpha101_001,alpha101_002");

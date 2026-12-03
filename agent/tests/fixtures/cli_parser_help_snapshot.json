@@ -609,12 +609,13 @@
     "choices": [
      "csi300",
      "sp500",
-     "nifty100"
+     "nifty100",
+     "hk-local"
     ],
     "const": "None",
     "default": "'csi300'",
     "dest": "universe",
-    "help": "Universe (NIFTY 100: nifty100; default: csi300; one of csi300, sp500, nifty100)",
+    "help": "Universe (NIFTY 100: nifty100; default: csi300; one of csi300, sp500, nifty100, hk-local)",
     "kind": "_StoreAction",
     "metavar": null,
     "nargs": null,
@@ -883,12 +884,13 @@
     "choices": [
      "csi300",
      "sp500",
-     "nifty100"
+     "nifty100",
+     "hk-local"
     ],
     "const": "None",
     "default": "'csi300'",
     "dest": "universe",
-    "help": "Universe (NIFTY 100: nifty100; default: csi300; one of csi300, sp500, nifty100)",
+    "help": "Universe (NIFTY 100: nifty100; default: csi300; one of csi300, sp500, nifty100, hk-local)",
     "kind": "_StoreAction",
     "metavar": null,
     "nargs": null,
@@ -1089,12 +1091,13 @@
      "futures",
      "csi300",
      "sp500",
-     "nifty100"
+     "nifty100",
+     "hk-local"
     ],
     "const": "None",
     "default": "None",
     "dest": "universe",
-    "help": "Filter by factor universe (equity_us, equity_cn, equity_hk, equity_in, equity_kr, crypto, futures); the benchmark names (csi300, sp500, nifty100) are accepted as aliases",
+    "help": "Filter by factor universe (equity_us, equity_cn, equity_hk, equity_in, equity_kr, crypto, futures); the benchmark names (csi300, sp500, nifty100, hk-local) are accepted as aliases",
     "kind": "_StoreAction",
     "metavar": null,
     "nargs": null,

@@ -112,7 +112,8 @@ def _load_universe_panel(
         period: ``YYYY-YYYY`` or ``YYYY-MM-DD/YYYY-MM-DD``.
         use_cache: When True (default) reuse a pickle in
             ``~/.vibe-trading/cache/`` if the same universe+period was fetched
-            before. Set to False to force a re-fetch.
+            before. Set to False to force a re-fetch. A universe with a
+            ``cache_tag`` also keys the pickle on that tag.
 
     Returns:
         The panel the universe's loader produced.
@@ -126,7 +127,10 @@ def _load_universe_panel(
     start, end = _parse_period(period)
 
     cache_dir = get_runtime_root() / "cache"
-    cache_path = cache_dir / f"{spec.key}_{start}_{end}.pkl"
+    cache_stem = f"{spec.key}_{start}_{end}"
+    if spec.cache_tag is not None:
+        cache_stem += f"_{spec.cache_tag()}"
+    cache_path = cache_dir / f"{cache_stem}.pkl"
     if use_cache and cache_path.is_file():
         cached = _read_pickle_cache(cache_path)
         if cached is not None:
@@ -844,7 +848,7 @@ class AlphaBenchTool(FileBoundTool, BaseTool):
                 "description": (
                     f"{' | '.join(panel_universe_keys())}. {', '.join(single_asset_keys())} is "
                     "single-asset and is rejected before data loading. Alphas requiring "
-                    f"{FUNDAMENTAL_PREFIX}* SEC filings need {', '.join(fundamental_keys())}; "
+                    f"{FUNDAMENTAL_PREFIX}* inputs need {', '.join(fundamental_keys())}; "
                     "elsewhere they are excluded."
                 ),
             },

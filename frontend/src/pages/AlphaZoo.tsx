@@ -1313,7 +1313,7 @@ function ReadinessPanel({ readiness, universe, count }: { readiness: Readiness; 
     <p>{i18n.t("analysis.evaluationScope", { count: count ?? "–" })}</p>
     <p className={info?.ready ? "text-muted-foreground" : "text-warning"}>{message}</p>
     {readiness.error && <button onClick={readiness.retry} className="text-primary underline">{i18n.t("connection.retry")}</button>}
-    {info && !info.ready && info.reason !== "single_asset" && <Link to="/settings" className="inline-block text-primary underline">{i18n.t("layout.settings")}</Link>}
+    {info && !info.ready && info.reason !== "single_asset" && info.reason !== "local_bridge_missing" && <Link to="/settings" className="inline-block text-primary underline">{i18n.t("layout.settings")}</Link>}
   </div>;
 }
 
