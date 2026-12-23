@@ -4,9 +4,9 @@ import { cn } from "@/lib/utils";
 import { ChevronDown } from "lucide-react";
 import type { PriceBar, TradeMarker, IndicatorPoint } from "@/lib/api";
 import { calcMA, calcBOLL, calcMACD, calcRSI, calcKDJ, calcEMA } from "@/lib/indicators";
-import { getChartTheme } from "@/lib/chart-theme";
+import { crosshairTooltip, getChartTheme } from "@/lib/chart-theme";
 import { abbreviateNum } from "@/lib/formatters";
-import { echarts, CHART_GROUP, connectCharts } from "@/lib/echarts";
+import { mountChart } from "@/lib/chart-lifecycle";
 import { escapeHtml } from "@/lib/escapeHtml";
 import { useThemeDark } from "@/lib/theme-store";
 import { formatBarTime, useBarTimeMode } from "@/lib/barTime";
@@ -37,8 +37,9 @@ interface Props {
 
 export function CandlestickChart({ data, markers, indicators, height = 500 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<ReturnType<typeof echarts.init> | null>(null);
+  const chartRef = useRef<ReturnType<typeof mountChart>["chart"] | null>(null);
   const [sub, setSub] = useState<Sub>("vol");
+  const previousView = useRef<{ data: PriceBar[]; range: Range } | null>(null);
   const [range, setRange] = useState<Range>("ALL");
   const [overlays, setOverlays] = useState<Set<Overlay>>(new Set(["ma5", "ma20"]));
   const [showMenu, setShowMenu] = useState(false);
@@ -90,24 +91,10 @@ export function CandlestickChart({ data, markers, indicators, height = 500 }: Pr
   // Init chart instance — only on mount/unmount and dark mode change
   useEffect(() => {
     if (!containerRef.current || data.length === 0) return;
-    const chart = echarts.init(containerRef.current);
-    chart.group = CHART_GROUP;
-    connectCharts();
-    chartRef.current = chart;
-
-    let resizeFrame: number | null = null;
-    const ro = new ResizeObserver(() => {
-      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
-      resizeFrame = requestAnimationFrame(() => {
-        resizeFrame = null;
-        chart.resize();
-      });
-    });
-    ro.observe(containerRef.current);
+    const mounted = mountChart(containerRef.current, true);
+    chartRef.current = mounted.chart;
     return () => {
-      ro.disconnect();
-      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
-      chart.dispose();
+      mounted.dispose();
       chartRef.current = null;
     };
   }, [data.length === 0, dark]); // only re-init when going empty↔non-empty or theme changes
@@ -189,7 +176,7 @@ export function CandlestickChart({ data, markers, indicators, height = 500 }: Pr
       subSeries = [
         { name: "DIF", type: "line", data: m.dif, xAxisIndex: 1, yAxisIndex: 1, symbol: "none", lineStyle: { width: 1, color: t.infoColor } },
         { name: "DEA", type: "line", data: m.signal, xAxisIndex: 1, yAxisIndex: 1, symbol: "none", lineStyle: { width: 1, color: t.warningColor } },
-        { name: "MACD", type: "bar", data: m.histogram.map(v => ({ value: v ?? 0, itemStyle: { color: (v ?? 0) >= 0 ? t.upColor : t.downColor } })), xAxisIndex: 1, yAxisIndex: 1 },
+        { name: "MACD", type: "bar", data: m.histogram.map(v => ({ value: v, itemStyle: { color: (v ?? 0) >= 0 ? t.upColor : t.downColor } })), xAxisIndex: 1, yAxisIndex: 1 },
       ];
       legendNames.push("DIF", "DEA", "MACD");
     } else if (sub === "rsi") {
@@ -215,28 +202,32 @@ export function CandlestickChart({ data, markers, indicators, height = 500 }: Pr
     const maxBars = RANGE_BARS[range];
     const defaultStart = maxBars >= data.length ? 0 : Math.max(0, 100 - (maxBars / data.length) * 100);
 
+    // Rebuilding series resets ECharts' inside zoom. Keep it for indicator edits only.
+    const sameView = previousView.current?.data === data && previousView.current.range === range;
+    const zoom = sameView ? (chart.getOption().dataZoom as { start?: number; end?: number }[] | undefined)?.[0] : undefined;
+    previousView.current = { data, range };
     chart.setOption({
       backgroundColor: "transparent",
       tooltip: {
-        trigger: "axis", axisPointer: { type: "cross" },
-        backgroundColor: t.tooltipBg, borderColor: t.tooltipBorder,
-        textStyle: { color: t.tooltipText, fontSize: 11 },
+        ...crosshairTooltip(t),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         formatter: (params: any) => {
           if (!Array.isArray(params) || !params.length) return "";
           let html = `<b>${escapeHtml(formatBarTime(String(params[0].axisValue), timeMode))}</b>`;
           for (const p of params) {
             if (p.seriesName === "K" && Array.isArray(p.value)) {
-              const [open, close, low, high] = p.value;
+              const point = data[p.dataIndex];
+              if (!point) continue;
+              const { open, close, low, high } = point;
               const chg = close - open;
-              const pct = open ? ((chg / open) * 100).toFixed(2) : "0.00";
+              const pct = open ? `${chg >= 0 ? "+" : ""}${((chg / open) * 100).toFixed(2)}%` : "—";
               const clr = chg >= 0 ? t.upColor : t.downColor;
               html += `<br/>O: ${open.toFixed(2)}&nbsp; H: ${high.toFixed(2)}`;
-              html += `<br/>L: ${low.toFixed(2)}&nbsp; C: <span style="color:${clr}"><b>${close.toFixed(2)}</b> ${chg >= 0 ? "+" : ""}${chg.toFixed(2)} (${chg >= 0 ? "+" : ""}${pct}%)</span>`;
+              html += `<br/>L: ${low.toFixed(2)}&nbsp; C: <span style="color:${clr}"><b>${close.toFixed(2)}</b> ${chg >= 0 ? "+" : ""}${chg.toFixed(2)} (${pct})</span>`;
             } else if (p.seriesName === "Vol") {
               html += `<br/>Vol: ${abbreviateNum(Number(p.value))}`;
-            } else if (p.value != null) {
-              html += `<br/>${p.marker} ${p.seriesName}: ${Number(p.value).toFixed(2)}`;
+            } else if (Number.isFinite(p.value)) {
+              html += `<br/>${p.marker} ${escapeHtml(String(p.seriesName))}: ${p.value.toFixed(2)}`;
             }
           }
           return html;
@@ -260,7 +251,7 @@ export function CandlestickChart({ data, markers, indicators, height = 500 }: Pr
         subYAxis,
       ],
       dataZoom: [
-        { type: "inside", xAxisIndex: [0, 1], start: defaultStart, end: 100 },
+        { type: "inside", xAxisIndex: [0, 1], start: zoom?.start ?? defaultStart, end: zoom?.end ?? 100 },
         { type: "slider", xAxisIndex: [0, 1], bottom: 4, height: 20, labelFormatter: (val: string) => val },
       ],
       series: [

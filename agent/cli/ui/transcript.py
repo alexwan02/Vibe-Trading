@@ -12,6 +12,8 @@ from rich.markdown import Markdown
 from rich.table import Table
 from rich.text import Text
 
+from src.utils.markdown_tables import split_pipe_row
+
 from cli.theme import Theme
 
 _PIPE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$")
@@ -115,7 +117,8 @@ def render_answer(content: str) -> Group:
             flush_pending()
             table_lines = [lines[index], lines[index + 1]]
             index += 2
-            while index < len(lines) and _is_pipe_row(lines[index]):
+            width = len(split_pipe_row(table_lines[0]))
+            while index < len(lines) and _is_pipe_row(lines[index], width):
                 table_lines.append(lines[index])
                 index += 1
             table = _parse_table(table_lines)
@@ -139,21 +142,20 @@ def render_answer(content: str) -> Group:
 def _is_table_start(lines: list[str], index: int) -> bool:
     return (
         index + 1 < len(lines)
-        and _is_pipe_row(lines[index])
         and bool(_PIPE_SEPARATOR.match(lines[index + 1]))
+        and _is_pipe_row(lines[index], len(split_pipe_row(lines[index + 1])))
     )
 
 
-def _is_pipe_row(line: str) -> bool:
-    stripped = line.strip()
-    return stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 2
+def _is_pipe_row(line: str, width: int) -> bool:
+    return "|" in line and len(split_pipe_row(line)) == width
 
 
 def _parse_table(lines: list[str]) -> Table | None:
     if len(lines) < 2:
         return None
-    headers = _split_row(lines[0])
-    rows = [_split_row(line) for line in lines[2:] if _is_pipe_row(line)]
+    headers = split_pipe_row(lines[0])
+    rows = [split_pipe_row(line) for line in lines[2:]]
     if not headers or not rows:
         return None
 
@@ -173,17 +175,6 @@ def _parse_table(lines: list[str]) -> Table | None:
             cells.append("")
         table.add_row(*[_clean_inline_markdown(cell) for cell in cells])
     return table
-
-
-def _split_row(line: str) -> list[str]:
-    # Peel only the row's bounding pipes; str.strip("|") would also drop empty
-    # leading/trailing cells (||Name| → Name, |a|b|| → a|b).
-    parts = line.strip().split("|")
-    if parts and parts[0] == "":
-        parts = parts[1:]
-    if parts and parts[-1] == "":
-        parts = parts[:-1]
-    return [cell.strip() for cell in parts]
 
 
 def _clean_inline_markdown(text: str) -> str:

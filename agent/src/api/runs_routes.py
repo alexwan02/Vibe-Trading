@@ -22,8 +22,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
 from src.api._compat import _api_host, _host_validate_path_param
+from src.utils.json_values import finite_float, finite_json
 from src.api.run_artifacts import (
-    EQUITY_CURVE_MAX_POINTS,
+    preview_rows,
     build_run_preview,
     equity_curve_from_rows,
     load_backtest_metrics,
@@ -48,39 +49,6 @@ _FACTOR_MAX_ROWS_PER_CSV = 5000
 _FACTOR_MAX_TOTAL_ROWS = 20_000
 _FACTOR_MAX_GROUP_COLUMNS = 100
 
-
-def _finite_float(value: Any) -> Optional[float]:
-    """Parse a finite float, returning ``None`` for invalid values.
-
-    Args:
-        value: Candidate numeric value.
-
-    Returns:
-        Parsed finite float, or ``None``.
-    """
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return parsed if math.isfinite(parsed) else None
-
-
-def _sanitize_finite_json(value: Any) -> Any:
-    """Replace non-finite JSON numeric leaves with ``None`` recursively.
-
-    Args:
-        value: Parsed JSON value.
-
-    Returns:
-        JSON-compatible value without NaN or infinities.
-    """
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {key: _sanitize_finite_json(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_sanitize_finite_json(item) for item in value]
-    return value
 
 
 def _claim_factor_artifact(
@@ -149,7 +117,7 @@ def _load_ic_series_csv(path: Path, row_limit: int) -> Tuple[List[Dict[str, Any]
                 date_value = row.get(date_col)
                 if date_value is None:
                     continue
-                ic_value = _finite_float(row.get("IC"))
+                ic_value = finite_float(row.get("IC"))
                 if ic_value is None:
                     continue
                 rows.append({"date": date_value, "ic": ic_value})
@@ -196,7 +164,7 @@ def _load_group_equity_csv(
                     continue
                 parsed: Dict[str, Any] = {"date": date_value}
                 for col in value_cols:
-                    numeric_value = _finite_float(row.get(col))
+                    numeric_value = finite_float(row.get(col))
                     if numeric_value is not None:
                         parsed[col] = numeric_value
                 rows.append(parsed)
@@ -218,7 +186,7 @@ def _load_factor_summary(path: Path) -> Tuple[Optional[Dict[str, Any]], bool]:
         payload = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict):
             return None, True
-        return _sanitize_finite_json(payload), False
+        return finite_json(payload, stringify_keys=False), False
     except (OSError, UnicodeError, ValueError, RecursionError):
         return None, True
 
@@ -725,7 +693,7 @@ def _check_personal_report(root: Path) -> dict | None:
 def _render_run_preview(run_dir: Path) -> JSONResponse:
     """Build and encode a run preview off the event loop."""
     if _check_personal_report(run_dir):
-        rows = load_csv_records(run_dir / "artifacts/equity.csv", limit=EQUITY_CURVE_MAX_POINTS)
+        rows = preview_rows(run_dir / "artifacts/equity.csv")
         return JSONResponse(dict(metrics=None, equity_curve=equity_curve_from_rows(rows), report_worthy=True))
     return JSONResponse(build_run_preview(run_dir))
 
@@ -747,7 +715,7 @@ def _personal_result(root, card, response, artifact_type):
                 name=path.name, path=str(path), type=path.suffix[1:], size=path.stat().st_size, exists=True,
             ))
     response.artifacts_equity_csv = load_csv_records(root / "artifacts/equity.csv")
-    response.equity_curve = equity_curve_from_rows(response.artifacts_equity_csv[:EQUITY_CURVE_MAX_POINTS])
+    response.equity_curve = equity_curve_from_rows(response.artifacts_equity_csv)
     trades = []
     with (root / "artifacts/fills.jsonl").open(encoding="utf-8") as stream:
         for line in stream:
@@ -863,7 +831,7 @@ def _build_response_from_run_dir(
 
     if response.artifacts_equity_csv:
         response.equity_curve = equity_curve_from_rows(
-            response.artifacts_equity_csv[:EQUITY_CURVE_MAX_POINTS]
+            response.artifacts_equity_csv
         )
 
     if response.artifacts_trades_csv:

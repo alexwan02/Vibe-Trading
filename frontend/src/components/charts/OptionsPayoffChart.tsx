@@ -1,7 +1,8 @@
+import { escapeHtml } from "@/lib/escapeHtml";
 import { useRef } from "react";
 import i18n from "@/i18n";
 import type { ExpiryCurve } from "@/lib/options";
-import { getChartTheme } from "@/lib/chart-theme";
+import { chartLegendAndToolbox, crosshairTooltip, getChartTheme } from "@/lib/chart-theme";
 import { getPnlColors } from "@/lib/pnl-colors";
 import { abbreviateNum } from "@/lib/formatters";
 import { useChartLifecycle } from "@/hooks/useChartLifecycle";
@@ -25,9 +26,9 @@ export function OptionsPayoffChart({ curve, entrySpot, breakevens, comparisonCur
     const spotLabel = i18n.t("options.payoff.entrySpot");
     const beLabel = i18n.t("options.payoff.breakeven");
 
-    const pairs: [number, number][] = curve.spot.map((s, idx) => [s, curve.pnl[idx] ?? 0]);
-    const profitData = pairs.map(([s, v]) => [s, v >= 0 ? v : null]);
-    const lossData = pairs.map(([s, v]) => [s, v <= 0 ? v : null]);
+    const pairs: [number, number | null][] = curve.spot.map((s, idx) => [s, curve.pnl[idx] ?? null]);
+    const profitData = pairs.map(([s, v]) => [s, v !== null && v >= 0 ? v : null]);
+    const lossData = pairs.map(([s, v]) => [s, v !== null && v <= 0 ? v : null]);
     const comparisonSeries = comparisonCurves.map(({ label, curve: alternative }, index) => {
       const pnlBySpot = new Map(
         alternative.spot.map((spot, itemIndex) => [spot, alternative.pnl[itemIndex] ?? null]),
@@ -48,11 +49,7 @@ export function OptionsPayoffChart({ curve, entrySpot, breakevens, comparisonCur
     return {
       backgroundColor: "transparent",
       tooltip: {
-        trigger: "axis",
-        axisPointer: { type: "cross" },
-        backgroundColor: t.tooltipBg,
-        borderColor: t.tooltipBorder,
-        textStyle: { color: t.tooltipText, fontSize: 11 },
+        ...crosshairTooltip(t),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         formatter: (params: any) => {
           if (!Array.isArray(params) || !params.length) return "";
@@ -65,26 +62,12 @@ export function OptionsPayoffChart({ curve, entrySpot, breakevens, comparisonCur
             const pnlText = Number.isFinite(pnlNum)
               ? pnlNum.toLocaleString(undefined, { maximumFractionDigits: 2 })
               : "–";
-            return `${entry.marker} ${entry.seriesName}: <b>${pnlText}</b>`;
+            return `${entry.marker} ${escapeHtml(String(entry.seriesName))}: <b>${pnlText}</b>`;
           });
           return `<b>${Number(spotVal).toLocaleString()}</b><br/>${values.join("<br/>")}`;
         },
       },
-      legend: {
-        data: [pnlLabel, ...comparisonCurves.map((entry) => entry.label)],
-        textStyle: { color: t.textColor, fontSize: 11 },
-        right: 60,
-        top: 4,
-      },
-      toolbox: {
-        feature: {
-          saveAsImage: { title: "Save" },
-          restore: { title: "Reset" },
-        },
-        right: 8,
-        top: 0,
-        iconStyle: { borderColor: t.textColor },
-      },
+      ...chartLegendAndToolbox(t, [pnlLabel, ...comparisonCurves.map((entry) => entry.label)]),
       grid: { left: 8, right: 16, top: 36, bottom: 8, containLabel: true },
       xAxis: {
         type: "value",

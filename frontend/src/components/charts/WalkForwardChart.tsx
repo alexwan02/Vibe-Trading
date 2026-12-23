@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { formatBarTime, useBarTimeMode } from "@/lib/barTime";
+import { escapeHtml } from "@/lib/escapeHtml";
+import { useRef } from "react";
 import i18n from "@/i18n";
 import type { ValidationData } from "@/lib/api";
 import { getChartTheme } from "@/lib/chart-theme";
-import { echarts } from "@/lib/echarts";
-import { useThemeDark } from "@/lib/theme-store";
+import { useChartLifecycle } from "@/hooks/useChartLifecycle";
 
 type WalkForwardWindow = NonNullable<ValidationData["walk_forward"]>["windows"][number];
 
@@ -15,17 +16,15 @@ interface Props {
 /** Per-window OOS returns as sign-colored bars with the Sharpe line overlaid. */
 export function WalkForwardChart({ windows, height = 200 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const dark = useThemeDark();
 
-  useEffect(() => {
-    if (!ref.current || windows.length === 0) return;
+  const timeMode = useBarTimeMode();
+  useChartLifecycle(ref, () => {
     const t = getChartTheme();
-    const chart = echarts.init(ref.current);
 
     const returnName = i18n.t("validation.return");
     const sharpeName = i18n.t("reports.sharpe");
 
-    chart.setOption({
+    return {
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
@@ -36,10 +35,11 @@ export function WalkForwardChart({ windows, height = 200 }: Props) {
         formatter: (params: any) => {
           if (!Array.isArray(params) || !params.length) return "";
           const w = windows[params[0].dataIndex];
-          let html = `<b>${w ? `${w.start} ~ ${w.end}` : params[0].axisValue}</b>`;
+          let html = `<b>${escapeHtml(w ? `${formatBarTime(w.start, timeMode)} ~ ${formatBarTime(w.end, timeMode)}` : String(params[0].axisValue))}</b>`;
           for (const p of params) {
             const suffix = p.seriesName === returnName ? "%" : "";
-            html += `<br/>${p.marker} ${p.seriesName}: <b>${Number(p.value).toFixed(2)}${suffix}</b>`;
+            const value = Number.isFinite(p.value) ? p.value.toFixed(2) + suffix : "—";
+            html += `<br/>${p.marker} ${escapeHtml(String(p.seriesName))}: <b>${value}</b>`;
           }
           return html;
         },
@@ -73,7 +73,7 @@ export function WalkForwardChart({ windows, height = 200 }: Props) {
           name: returnName,
           type: "bar",
           yAxisIndex: 0,
-          data: windows.map((w) => Number((w.return * 100).toFixed(2))),
+          data: windows.map((w) => Number.isFinite(w.return) ? w.return * 100 : null),
           barMaxWidth: 42,
           itemStyle: {
             borderRadius: [2, 2, 0, 0],
@@ -85,22 +85,15 @@ export function WalkForwardChart({ windows, height = 200 }: Props) {
           name: sharpeName,
           type: "line",
           yAxisIndex: 1,
-          data: windows.map((w) => Number(w.sharpe.toFixed(2))),
+          data: windows.map((w) => Number.isFinite(w.sharpe) ? w.sharpe : null),
           symbol: "circle",
           symbolSize: 5,
           lineStyle: { color: t.infoColor, width: 1.5 },
           itemStyle: { color: t.infoColor },
         },
       ],
-    });
-
-    const ro = new ResizeObserver(() => chart.resize());
-    ro.observe(ref.current!);
-    return () => {
-      ro.disconnect();
-      chart.dispose();
     };
-  }, [windows, dark]);
+  }, [windows, timeMode], false);
 
   if (windows.length === 0) return null;
   return <div ref={ref} style={{ height }} />;

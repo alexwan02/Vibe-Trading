@@ -616,10 +616,11 @@ class Runner:
         candidates = [
             project_root / ".venv" / "Scripts" / "python.exe",
             project_root / ".venv" / "bin" / "python",
-            Path(sys.executable),
         ]
+        # The current interpreter is the unconditional fallback. Probing it
+        # would launch pandas/numpy twice per trial without changing selection.
         for path in candidates:
-            if not path.exists():
+            if path == Path(sys.executable) or not path.exists():
                 continue
             cmd = str(path)
             if self._python_ready(cmd):
@@ -637,7 +638,10 @@ class Runner:
             Environment mapping for subprocess.
         """
 
+        from backtest.strategy_replay import CHILD_ENV
+
         env = _copy_runtime_env()
+        env.update(CHILD_ENV)
         env.update(
             {
                 "PYTHONUNBUFFERED": "1",

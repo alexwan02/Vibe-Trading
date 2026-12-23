@@ -20,6 +20,7 @@ from src.desk.playbook import compile_playbook
 from src.providers import custom_profiles
 from src.run_store.models import RunStatus, SwarmRun
 from src.run_store.store import SwarmStore, swarm_runs_root
+from src.config.accessor import reset_env_config
 
 BASE = "/api/desk"
 TEMPLATE = "builtin/investment_committee"
@@ -34,7 +35,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("VIBE_TRADING_HOME", raising=False)
     monkeypatch.delenv("API_AUTH_KEY", raising=False)
-    monkeypatch.setattr(api_server, "_API_KEY", "")
+    monkeypatch.delenv("VIBE_TRADING_API_KEY", raising=False)
+    reset_env_config()
     return TestClient(api_server.app, client=("127.0.0.1", 50000))
 
 
@@ -44,7 +46,7 @@ def _copy(client: TestClient, definition_id: str = USER):
 
 def test_desk_uses_existing_auth(client, monkeypatch):
     monkeypatch.setenv("API_AUTH_KEY", "desk-test-fixture")
-    monkeypatch.setattr(api_server, "_API_KEY", "desk-test-fixture")
+    reset_env_config()
     assert client.get(f"{BASE}/catalog").status_code == 401
     assert client.get(f"{BASE}/catalog", headers={"Authorization": "Bearer desk-test-fixture"}).status_code == 200
 
@@ -507,6 +509,13 @@ def test_rest_migration_provenance_is_issued_by_migrator(client, monkeypatch):
     source.parent.mkdir(parents=True)
     source.write_text("agents: [{id: analyst}]\ntasks: [{id: step, agent_id: analyst, prompt_template: 'Local notes'}]\n")
     monkeypatch.setattr("src.desk.presets.USER_PRESETS_DIR", source.parent)
+    migrated, = ensure_user_presets_migrated().presets
+    assert migrated.status == "needs review"
+    assert "user/local-research" not in client.get(f"{BASE}/catalog").json()["definitions"]
+    source.write_text(
+        "agents: [{id: analyst, system_prompt: 'Return valuation_range and sensitivity_grid'}]\n"
+        "tasks: [{id: step, agent_id: analyst, prompt_template: 'Local notes'}]\n"
+    )
     migrated, = ensure_user_presets_migrated().presets
     assert migrated.definition_id == "user/local-research"
     url = f"{BASE}/definitions/{migrated.definition_id}"

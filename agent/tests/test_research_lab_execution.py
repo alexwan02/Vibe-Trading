@@ -18,6 +18,24 @@ def saved_run(tmp_path, monkeypatch, request):
     import dotenv
     from backtest import runner
     import backtest.loaders.local_loader as local
+    from src.core.runner import Runner
+
+    # Verify the files actually passed to the subprocess. Strategy code
+    # cannot depend on __file__ or read files outside its supplied history.
+    execute = Runner.execute
+
+    def check_snapshot(self, entry_script, run_dir, **kwargs):
+        if run_dir.parent.name == "trials":
+            config = json.loads((run_dir / "config.json").read_bytes())
+            snapshot = run_dir / "snapshot"
+            manifest = json.loads((snapshot / "manifest.json").read_bytes())
+            assert manifest["frames"]
+            for entry in manifest["frames"].values():
+                stored = pd.read_csv(snapshot / entry["path"], index_col=0, parse_dates=True)
+                assert stored.index.max() <= pd.Timestamp(config["end_date"]), "trial snapshot leaked future prices"
+        return execute(self, entry_script, run_dir, **kwargs)
+
+    monkeypatch.setattr(Runner, "execute", check_snapshot)
 
     monkeypatch.setenv("VIBE_TRADING_ALLOWED_RUN_ROOTS", str(tmp_path))
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **kw: False)
@@ -46,14 +64,9 @@ def saved_run(tmp_path, monkeypatch, request):
     root = tmp_path / "baseline"
     (root / "code").mkdir(parents=True)
     (root / "code/signal_engine.py").write_text(
-        "import pandas as pd\nfrom pathlib import Path\nclass SignalEngine:\n"
+        "import pandas as pd\nclass SignalEngine:\n"
         "    def __init__(self, direction=1):\n        self.direction=direction\n"
         "    def generate(self, data_map):\n"
-        "        snapshot = Path(__file__).resolve().parent.parent / 'snapshot/frame-0.csv'\n"
-        "        if snapshot.is_file():\n"
-        "            stored = pd.read_csv(snapshot, index_col=0, parse_dates=True)\n"
-        "            if stored.index.max() > max(df.index.max() for df in data_map.values()):\n"
-        "                raise ValueError('trial snapshot leaked future prices')\n"
         f"        frame = data_map[{symbol!r}]\n"
         f"        return {{{symbol!r}: pd.Series(self.direction, index=frame.index)}}\n"
     )
@@ -276,7 +289,8 @@ def test_cost_study_preserves_benchmark_prices(saved_benchmark_run, tmp_path):
 @pytest.mark.parametrize("saved_benchmark_run", [("1W", False), ("1M", False)], indirect=True, ids=["weekly", "monthly"])
 def test_trial_uses_already_aggregated_benchmark_inside_its_window(saved_benchmark_run, tmp_path):
     from backtest.frozen import read_benchmark_prices
-    from src.research_lab.execution import digest, freeze_run, trial
+    from src.research_lab.execution import freeze_run, trial
+    from src.utils.file_hash import file_sha256
 
     study = tmp_path / "study"
     config, manifest, calendar, _ = freeze_run(saved_benchmark_run, study)
@@ -293,7 +307,7 @@ def test_trial_uses_already_aggregated_benchmark_inside_its_window(saved_benchma
     measured = trial(study, "shorter", {**config, "start_date": start, "end_date": end}, manifest)
     child = Path(measured["run_dir"]) / "snapshot"
     entry = json.loads((child / "manifest.json").read_text())["benchmark_input"]
-    assert digest(child / entry["path"]) == entry["sha256"]
+    assert file_sha256(child / entry["path"]) == entry["sha256"]
     visible = prices.loc[start:end]
     assert 2 <= len(visible) < len(prices)
     assert entry["rows"] == len(visible)
@@ -366,7 +380,9 @@ def test_benchmark_price_round_trip_preserves_zone_and_signed_closes(tmp_path):
     pd.testing.assert_frame_equal(restored, prices, check_exact=True)
     result = benchmark_from_prices("SPY.US", restored)
     assert result is not None and result.total_ret is None
-    assert result.total_return_over(dates) == restored["close"].iloc[-1] / restored["open"].iloc[0] - 1
+    equity = result.normalized_equity_over(dates)
+    assert equity is not None
+    assert equity.iloc[-1] == restored["close"].iloc[-1] / restored["open"].iloc[0]
 
 
 def test_training_selection_precedes_frozen_oos_and_holdout(saved_run, tmp_path):

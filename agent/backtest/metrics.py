@@ -6,7 +6,7 @@ Provides annualisation helpers, trade statistics, and full metric calculation.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -22,15 +22,6 @@ from backtest.models import FillRecord, TradeRecord
 _DEGENERATE_DISPERSION_ATOL = 1e-12
 
 # ─── Annualisation factor mapping ───
-
-# Compatibility for callers with only a provider name. Instrument-aware paths
-# use _market_bars_per_year directly. No independent source-specific bar table.
-_SOURCE_MARKETS = {
-    **dict.fromkeys(("tushare", "akshare", "futu", "baostock", "tencent", "eastmoney", "sina", "gildata"), "a_share"),
-    **dict.fromkeys(("yfinance", "yahoo", "finnhub", "alphavantage", "tiingo", "fmp", "longbridge", "local"), "us_equity"),
-    **dict.fromkeys(("okx", "ccxt", "binance", "nobitex", "wallex"), "crypto"),
-    "mt5": "forex", "india_broker": "india_equity", "pykrx": "kr_equity", "b3_cotahist": "br_equity",
-}
 
 # Weekly and monthly bars count calendar periods, whatever the market's
 # trading days: every week and every month holds one bar (#1479).
@@ -70,35 +61,14 @@ def _market_bars_per_year(interval: str, market: str) -> int:
     return days if width is None else days * ((minutes + width - 1) // width)
 
 
-def calc_bars_per_year(interval: str = "1D", source: str = "tushare") -> int:
-    """Number of bars per year for annualisation.
+def _bars_for_instruments(interval: str, codes: Iterable[str]) -> int | None:
+    """Use elapsed time for mixed markets even when their nominal bar counts match."""
+    from backtest.engines._market_hooks import _detect_market
 
-    Args:
-        interval: Bar size (1m / 5m / 15m / 30m / 1H / 4H / 1D / 1W / 1M),
-            case-insensitive like loaders accept (``1h`` → ``1H``, ``4h`` →
-            ``4H``, ``1d`` → ``1D``) except ``1M``, which is a month.
-        source: Data source (any VALID_SOURCES entry). Defaults to 252 days, 1 bar/day
-            when source is missing from the table.
-
-    Returns:
-        Bars per year.
-    """
-    market = _SOURCE_MARKETS.get(str(source or "").strip().lower())
-    if market is None:
-        return _CALENDAR_BARS_PER_YEAR.get(_normalize_interval(interval), 252)
-    return _market_bars_per_year(interval, market)
-
-
-def trading_days_per_year(source: str | None) -> int:
-    """Trading days a year for a data source, 252 when the source is unknown.
-
-    Args:
-        source: Data source name; aliases resolve like ``calc_bars_per_year``.
-
-    Returns:
-        Trading days per year.
-    """
-    return calc_bars_per_year("1D", source or "")
+    markets = {_detect_market(code) for code in codes}
+    if len(markets) != 1:
+        return None
+    return _market_bars_per_year(interval, markets.pop())
 
 
 def effective_bars_per_year(index: Any, default: int = 252) -> int:
@@ -521,6 +491,8 @@ def calc_metrics(
     positions: Optional[pd.DataFrame] = None,
     turnover_series: Optional[pd.Series] = None,
     bars_per_day: float = 1.0,
+    *,
+    nullable_sortino: bool = False,
 ) -> Dict[str, Any]:
     """Full set of performance metrics.
 
@@ -538,12 +510,17 @@ def calc_metrics(
         bars_per_day: Bars per trading day, to report ``avg_holding_days`` in
             days (24 for 1H crypto, 1/5 for weekly equity bars). The default
             1.0 leaves it in bars, which is days for daily bars.
+        nullable_sortino: Use None in reports when Sortino is undefined.
+            Direct callers retain the historical numeric sentinel by default.
 
     Returns:
         Metrics dictionary (compatible with daily_portfolio format).
     """
     if len(equity_curve) == 0:
-        return _empty_metrics(initial_cash)
+        empty = _empty_metrics(initial_cash)
+        if nullable_sortino:
+            empty["sortino"] = None
+        return empty
 
     n = len(equity_curve)
 
@@ -608,18 +585,14 @@ def calc_metrics(
         calmar = 0.0
 
     # Sortino: zero-target downside RMS, with all return periods in the divisor.
+    sortino = None if nullable_sortino else 0.0
     if returns_finite:
         downside = port_ret[port_ret < 0]
-        downside_deviation = (
-            float(np.sqrt((downside**2).sum() / len(port_ret)))
-            if len(downside) > 0
-            else 1e-10  # Preserve the existing no-downside fallback.
-        )
-        sortino = float(port_ret.mean() / (downside_deviation + 1e-10) * np.sqrt(bpy))
-    else:
-        sortino = 0.0
-    if not np.isfinite(sortino):
-        sortino = 0.0
+        deviation = float(np.sqrt((downside**2).sum() / len(port_ret)))
+        if np.isfinite(deviation) and deviation > _DEGENERATE_DISPERSION_ATOL:
+            ratio = float(port_mean / deviation * np.sqrt(bpy))
+            if np.isfinite(ratio):
+                sortino = round(ratio, 4)
 
     trade_stats = win_rate_and_stats(trades)
 
@@ -667,7 +640,8 @@ def calc_metrics(
         if not np.isfinite(tracking_error):
             tracking_error = 0.0
         bench_var = float(aligned_bench.var()) if len(aligned_bench) > 1 else 0.0
-        if returns_finite and bench_var > 0:
+        # Variance is squared dispersion. Constant growth can leave rounding noise.
+        if returns_finite and bench_var > _DEGENERATE_DISPERSION_ATOL**2:
             covariance = float(port_ret.cov(aligned_bench))
             bench_beta = covariance / bench_var
             if not np.isfinite(bench_beta):
@@ -682,7 +656,7 @@ def calc_metrics(
         "max_drawdown": max_dd,
         "sharpe": sharpe,
         "calmar": round(calmar, 4),
-        "sortino": round(sortino, 4),
+        "sortino": sortino,
         "win_rate": trade_stats["win_rate"],
         "profit_loss_ratio": trade_stats["profit_loss_ratio"],
         "profit_factor": trade_stats["profit_factor"],

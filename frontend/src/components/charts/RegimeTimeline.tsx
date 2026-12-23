@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { formatBarTime, useBarTimeMode } from "@/lib/barTime";
+import { escapeHtml } from "@/lib/escapeHtml";
+import { useRef } from "react";
 import i18n from "@/i18n";
 import type { CorrelationRegimeResponse } from "@/lib/api";
 import { getChartTheme } from "@/lib/chart-theme";
-import { echarts } from "@/lib/echarts";
-import { useThemeDark } from "@/lib/theme-store";
+import { useChartLifecycle } from "@/hooks/useChartLifecycle";
 
 interface Props {
   data: CorrelationRegimeResponse;
@@ -12,12 +13,10 @@ interface Props {
 
 export function RegimeTimeline({ data, height = 260 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const dark = useThemeDark();
 
-  useEffect(() => {
-    if (!ref.current || data.dates.length === 0) return;
+  const timeMode = useBarTimeMode();
+  useChartLifecycle(ref, () => {
     const t = getChartTheme();
-    const chart = echarts.init(ref.current);
 
     const { dates, density, smoothed, episodes, params } = data;
     const densityName = i18n.t("correlation.regimeDensity");
@@ -33,7 +32,7 @@ export function RegimeTimeline({ data, height = 260 }: Props) {
       { xAxis: e.end ?? lastDate },
     ]);
 
-    chart.setOption({
+    return {
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
@@ -43,10 +42,10 @@ export function RegimeTimeline({ data, height = 260 }: Props) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         formatter: (params_: any) => {
           if (!Array.isArray(params_) || !params_.length) return "";
-          let html = `<b>${params_[0].axisValue}</b>`;
+          let html = `<b>${escapeHtml(formatBarTime(String(params_[0].axisValue), timeMode))}</b>`;
           for (const p of params_) {
-            const val = p.value === null || p.value === undefined ? "—" : Number(p.value).toFixed(4);
-            html += `<br/>${p.marker} ${p.seriesName}: <b>${val}</b>`;
+            const val = !Number.isFinite(p.value) ? "—" : Number(p.value).toFixed(4);
+            html += `<br/>${p.marker} ${escapeHtml(String(p.seriesName))}: <b>${val}</b>`;
           }
           return html;
         },
@@ -62,7 +61,7 @@ export function RegimeTimeline({ data, height = 260 }: Props) {
         type: "category",
         data: dates,
         axisLine: { lineStyle: { color: t.axisColor } },
-        axisLabel: { color: t.textColor, fontSize: 10 },
+        axisLabel: { color: t.textColor, fontSize: 10, formatter: (date: string) => formatBarTime(date, timeMode) },
       },
       yAxis: {
         type: "value",
@@ -121,23 +120,8 @@ export function RegimeTimeline({ data, height = 260 }: Props) {
           },
         },
       ],
-    });
-
-    let resizeFrame: number | null = null;
-    const ro = new ResizeObserver(() => {
-      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
-      resizeFrame = requestAnimationFrame(() => {
-        resizeFrame = null;
-        chart.resize();
-      });
-    });
-    ro.observe(ref.current!);
-    return () => {
-      ro.disconnect();
-      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
-      chart.dispose();
     };
-  }, [data, dark]);
+  }, [data, timeMode], false);
 
   if (data.dates.length === 0) return null;
   return <div ref={ref} style={{ height }} />;

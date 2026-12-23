@@ -1,7 +1,8 @@
+import { formatBarTime, useBarTimeMode } from "@/lib/barTime";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BarChart3, Grid3x3, LineChart, Sigma } from "lucide-react";
-import { echarts } from "@/lib/echarts";
+import { mountChart } from "@/lib/chart-lifecycle";
 import { getChartTheme } from "@/lib/chart-theme";
 import { useThemeDark } from "@/lib/theme-store";
 import { cn } from "@/lib/utils";
@@ -86,6 +87,7 @@ export function FactorResearchPanel({ report }: { report: FactorReportPayload })
   const icRef = useRef<HTMLDivElement>(null);
   const equityRef = useRef<HTMLDivElement>(null);
   const dark = useThemeDark();
+  const timeMode = useBarTimeMode();
 
   const factors = report.factors;
   const [selectedName, setSelectedName] = useState(factors[0]?.name ?? "");
@@ -117,17 +119,23 @@ export function FactorResearchPanel({ report }: { report: FactorReportPayload })
       axisLabel: { color: theme.textColor, fontSize: 10 },
       splitLine: { lineStyle: { color: theme.gridColor } },
     };
-    const charts: ReturnType<typeof echarts.init>[] = [];
-    const nodes: HTMLDivElement[] = [];
+    const barLabel = (value: string) => formatBarTime(String(value), timeMode);
+    const timeAxis = {
+      ...axis,
+      axisLabel: { ...axis.axisLabel, formatter: barLabel },
+      axisPointer: { label: { formatter: (p: { value: string }) => barLabel(p.value) } },
+    };
+    const mounted: ReturnType<typeof mountChart>[] = [];
 
     if (icRef.current && icRows.length > 0) {
-      const icChart = echarts.init(icRef.current);
+      const ic = mountChart(icRef.current);
+      const icChart = ic.chart;
       icChart.setOption({
         backgroundColor: "transparent",
         tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
         legend: { top: 0, right: 4, textStyle: { color: theme.textColor, fontSize: 10 } },
         grid: { left: 18, right: 22, top: 32, bottom: 18, containLabel: true },
-        xAxis: { ...axis, type: "category", data: icRows.map((row) => row.date) },
+        xAxis: { ...timeAxis, type: "category", data: icRows.map((row) => row.date) },
         yAxis: { ...axis, type: "value" },
         series: [
           {
@@ -159,18 +167,18 @@ export function FactorResearchPanel({ report }: { report: FactorReportPayload })
           },
         ],
       });
-      charts.push(icChart);
-      nodes.push(icRef.current);
+      mounted.push(ic);
     }
 
     if (equityRef.current && equityData.rows.length > 0 && equityData.columns.length > 0) {
-      const equityChart = echarts.init(equityRef.current);
+      const equity = mountChart(equityRef.current);
+      const equityChart = equity.chart;
       equityChart.setOption({
         backgroundColor: "transparent",
         tooltip: { trigger: "axis" },
         legend: { top: 0, right: 4, textStyle: { color: theme.textColor, fontSize: 10 } },
         grid: { left: 18, right: 22, top: 32, bottom: 18, containLabel: true },
-        xAxis: { ...axis, type: "category", data: equityData.rows.map((row) => row.date), boundaryGap: false },
+        xAxis: { ...timeAxis, type: "category", data: equityData.rows.map((row) => row.date), boundaryGap: false },
         yAxis: { ...axis, type: "value", scale: true },
         series: equityData.columns.map((col, index) => {
           const isTop = index === equityData.columns.length - 1;
@@ -186,24 +194,11 @@ export function FactorResearchPanel({ report }: { report: FactorReportPayload })
           };
         }),
       });
-      charts.push(equityChart);
-      nodes.push(equityRef.current);
+      mounted.push(equity);
     }
 
-    if (charts.length === 0) return;
-
-    let frame: number | null = null;
-    const observer = new ResizeObserver(() => {
-      if (frame != null) cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => charts.forEach((chart) => chart.resize()));
-    });
-    nodes.forEach((node) => observer.observe(node));
-    return () => {
-      observer.disconnect();
-      if (frame != null) cancelAnimationFrame(frame);
-      charts.forEach((chart) => chart.dispose());
-    };
-  }, [dark, icRows, equityData, t]);
+    return () => mounted.forEach((item) => item.dispose());
+  }, [dark, icRows, equityData, t, timeMode]);
 
   if (factors.length === 0 || !selected) {
     return <div className="p-8 text-center text-sm text-muted-foreground">{t("factor.noFactorData")}</div>;

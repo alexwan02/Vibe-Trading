@@ -1,3 +1,5 @@
+import { ResearchObject } from "@/components/ui/ResearchObject";
+import { downloadBlob } from "@/lib/download";
 import { JournalAttribution } from "@/components/portfolio/JournalAttribution";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RebalanceProposal } from "@/components/portfolio/RebalanceProposal";
@@ -32,7 +34,7 @@ import {
   type PortfolioSnapshot,
   type PortfolioSourceCatalogItem,
 } from "@/lib/api";
-import { echarts } from "@/lib/echarts";
+import { mountChart } from "@/lib/chart-lifecycle";
 import { escapeHtml } from "@/lib/escapeHtml";
 import { getChartTheme } from "@/lib/chart-theme";
 import { useThemeDark } from "@/lib/theme-store";
@@ -124,7 +126,10 @@ function compactMoney(value: number, currency: string = "USD") {
 }
 
 function dateTime(value: string | undefined) {
-  return value ? new Date(value).toLocaleString(uiLocale()) : "—";
+  if (!value) return "—";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(uiLocale());
 }
 
 function dayKey(value: string) {
@@ -327,12 +332,7 @@ export function Portfolio() {
     try {
       const blob = await api.downloadPortfolioCsv(snapshot.snapshot_id);
       if (request !== generation.current) return;
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `portfolio-${snapshot.snapshot_id}.csv`;
-      anchor.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `portfolio-${snapshot.snapshot_id}.csv`);
     } catch (err) {
       if (request !== generation.current) return;
       if (handleInvalidScope(err)) return;
@@ -347,12 +347,7 @@ export function Portfolio() {
       const result = await api.getPortfolioAnalysisContext(snapshot.snapshot_id);
       if (request !== generation.current) return;
       const blob = new Blob([JSON.stringify(result.context, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `portfolio-research-${snapshot.snapshot_id}.json`;
-      anchor.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `portfolio-research-${snapshot.snapshot_id}.json`);
     } catch (err) {
       if (request !== generation.current) return;
       if (handleInvalidScope(err)) return;
@@ -505,7 +500,7 @@ export function Portfolio() {
         {!loading && !missingSettings && !snapshot && <><AccountComparison /><JournalAttribution currencies={displayCurrencies} /></>}
         {!loading && !missingSettings && !snapshot ? (
           <section className="rounded-xl border border-dashed p-12 text-center">
-            <WalletCards className="mx-auto h-8 w-8 text-muted-foreground" />
+            {hasSources ? <WalletCards className="mx-auto h-8 w-8 text-muted-foreground" /> : <ResearchObject shape="portfolio" />}
             <h2 className="mt-4 font-medium">{t("portfolio.page.emptyTitle")}</h2>
             <p className="mt-2 text-sm text-muted-foreground">{hasSources ? t("portfolio.page.refreshBody", { command: "vibe-trading portfolio recover" }) : t("portfolio.page.emptyBody")}</p>
             <button onClick={() => setEditorOpen(true)} className="mt-5 inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"><Settings2 className="h-4 w-4" />{t("portfolio.page.emptyAction")}</button>
@@ -817,7 +812,6 @@ function AllocationPie({ title, data, centerLabel, onSelect, currency, fx, note 
   useEffect(() => {
     if (!ref.current || ref.current.clientWidth === 0) return;
     const theme = getChartTheme();
-    const chart = echarts.init(ref.current);
     const element = ref.current;
     const needsCompactLegend = () => element.clientWidth < 460;
     let compact = needsCompactLegend();
@@ -830,6 +824,14 @@ function AllocationPie({ title, data, centerLabel, onSelect, currency, fx, note 
       itemHeight: 10,
       formatter: (name: string) => compact && shares.has(name) ? `${name}  ${shares.get(name)}` : name,
     });
+    const mounted = mountChart(element, false, () => {
+      const next = needsCompactLegend();
+      if (next !== compact) {
+        compact = next;
+        mounted.chart.setOption({ legend: legendLayout(), series: [{ label: { show: !compact }, labelLine: { show: !compact } }] });
+      }
+    });
+    const chart = mounted.chart;
     const brokerPalette = data.map((item) => BROKER_COLORS[(item.connector ?? item.name).toUpperCase()]).filter(Boolean);
     const palette = new Set(brokerPalette).size === data.length ? brokerPalette : HOLDING_COLORS;
     chart.setOption({
@@ -846,18 +848,9 @@ function AllocationPie({ title, data, centerLabel, onSelect, currency, fx, note 
       series: [{ type: "pie", radius: ["46%", "70%"], center: ["50%", "43%"], avoidLabelOverlap: true, padAngle: 2, itemStyle: { borderRadius: 5 }, label: { show: !compact, color: theme.textColor, formatter: (params: { name: string; percent: number }) => params.percent >= 2 ? `${params.name}\n${slicePercentage(params.percent)}` : "", fontSize: 12 }, labelLine: { show: !compact, length: 10, length2: 7, lineStyle: { color: theme.gridColor } }, labelLayout: { hideOverlap: true }, data }],
       graphic: [{ type: "text", left: "center", top: "39%", style: { text: centerLabel, textAlign: "center", fill: theme.textColor, fontSize: 12, fontWeight: 600 } }],
     });
-    const observer = new ResizeObserver(() => {
-      const next = needsCompactLegend();
-      if (next !== compact) {
-        compact = next;
-        chart.setOption({ legend: legendLayout(), series: [{ label: { show: !compact }, labelLine: { show: !compact } }] });
-      }
-      chart.resize();
-    });
-    observer.observe(element);
     const select = (params: { dataIndex?: number }) => { const item = params.dataIndex == null ? undefined : data[params.dataIndex]; if (item && onSelect) onSelect(item.id ?? item.name); };
     chart.on("click", select);
-    return () => { observer.disconnect(); chart.off("click", select); chart.dispose(); };
+    return () => { chart.off("click", select); mounted.dispose(); };
   }, [data, centerLabel, onSelect, currency, fx, dark, instance.language]);
   return <div className="min-w-0 rounded-xl border bg-card p-5">
     <h2 className="font-semibold">{title}</h2>
@@ -883,7 +876,8 @@ function HistoryChart({ history, currency = "USD" }: { history: PortfolioHistory
   useEffect(() => {
     if (!ref.current || ref.current.clientWidth === 0) return;
     const theme = getChartTheme();
-    const chart = echarts.init(ref.current);
+    const mounted = mountChart(ref.current);
+    const chart = mounted.chart;
     const rows = history.slice(-180);
     chart.setOption({
       backgroundColor: "transparent",
@@ -904,9 +898,7 @@ function HistoryChart({ history, currency = "USD" }: { history: PortfolioHistory
       yAxis: { type: "value", scale: true, axisLabel: { color: theme.textColor, formatter: (v: number) => compactMoney(v, currency) }, splitLine: { lineStyle: { color: theme.gridColor, opacity: 0.45 } } },
       series: [{ type: "line", data: rows.map(row => historyValue(row, currency)), connectNulls: false, smooth: false, symbol: rows.length < 30 || rows.some(row => historyValue(row, currency) == null) ? "circle" : "none", lineStyle: { width: 2, color: "#4f6edb" }, itemStyle: { color: "#4f6edb" }, areaStyle: { color: "rgba(79,110,219,0.10)" } }],
     });
-    const resize = () => chart.resize();
-    window.addEventListener("resize", resize);
-    return () => { window.removeEventListener("resize", resize); chart.dispose(); };
+    return () => mounted.dispose();
   }, [history, dark, instance.language, currency]);
   return <section className="rounded-xl border bg-card p-5">
     <div className="flex items-start justify-between gap-3">

@@ -9,6 +9,7 @@ Routes (auth via the caller-supplied ``require_auth`` /
 - ``GET  /alpha/list``                — list alphas with optional filters
 - ``GET  /alpha/{alpha_id}``          — single alpha meta + source
 - ``GET  /alpha/readiness``          — configured universe eligibility
+- ``POST /alpha/strategy``           — build and run a daily factor portfolio
 - ``POST /alpha/bench``               — kick off a background bench (returns job_id)
 - ``GET  /alpha/bench/{job_id}``      — recover a job snapshot
 - ``GET  /alpha/bench/{job_id}/stream`` — SSE: progress / result / done / error
@@ -50,6 +51,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from src.api._compat import _api_host
 from src.factors.cost_replay import CostScenario
+from src.factors.strategy_run import AlphaStrategyRequest, run_strategy
 
 logger = logging.getLogger(__name__)
 
@@ -170,14 +172,8 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _safe_error(exc: BaseException) -> str:
-    """Sanitised user-facing error string for unexpected exceptions.
-
-    Always returns a fixed phrase — never echoes the exception message or
-    type, both of which can include filesystem paths, credentials, or stack
-    frame snippets. Callers should ``logger.exception`` BEFORE invoking this.
-    """
-    return "internal error; see server logs"
+# Keep exception details in server logs only.
+_INTERNAL_ERROR = "internal error; see server logs"
 
 
 def _prune_old_jobs() -> None:
@@ -325,13 +321,13 @@ def _run_bench_blocking(job_id: str, zoo: str, universe: str, period: str, top: 
             only=[alpha_id] if alpha_id else None,
             **({"costs": costs} if costs is not None else {}),
         )
-    except Exception as exc:  # noqa: BLE001 — worker must never crash the loop
+    except Exception:  # noqa: BLE001 — worker must never crash the loop
         logger.exception("alpha bench worker crashed (job=%s)", job_id)
         with _JOBS_LOCK:
             job = ALPHA_BENCH_JOBS.get(job_id)
             if job is not None:
                 job["status"] = "error"
-                job["error"] = _safe_error(exc)
+                job["error"] = _INTERNAL_ERROR
                 job["_finished_at"] = time.time()
         return
 
@@ -380,13 +376,13 @@ def _run_compare_blocking(
             on_progress=_make_progress_cb(job_id, ALPHA_COMPARE_JOBS),
             on_stage=_stage_callback(job_id, ALPHA_COMPARE_JOBS),
         )
-    except Exception as exc:  # noqa: BLE001 — worker must never crash the loop
+    except Exception:  # noqa: BLE001 — worker must never crash the loop
         logger.exception("alpha compare worker crashed (job=%s)", job_id)
         with _JOBS_LOCK:
             job = ALPHA_COMPARE_JOBS.get(job_id)
             if job is not None:
                 job["status"] = "error"
-                job["error"] = _safe_error(exc)
+                job["error"] = _INTERNAL_ERROR
                 job["_finished_at"] = time.time()
         return
 
@@ -416,6 +412,7 @@ def register_alpha_routes(
     app: FastAPI,
     require_auth: AuthDep | None = None,
     require_event_stream_auth: AuthDep | None = None,
+    require_write_auth: AuthDep | None = None,
 ) -> None:
     """Mount the alpha routes onto ``app``.
 
@@ -423,6 +420,7 @@ def register_alpha_routes(
         app: The host FastAPI app.
         require_auth: Header-auth dependency for JSON endpoints.
         require_event_stream_auth: Query-param-auth dependency for SSE endpoints.
+        require_write_auth: Write authorization for saved portfolios and project links.
 
     For backwards compatibility, when the dependency callables are not passed
     explicitly we resolve them from the host ``api_server`` module via
@@ -499,9 +497,9 @@ def register_alpha_routes(
         registry = get_default_registry()
         try:
             ids = registry.list(zoo=zoo, theme=theme, universe=universe)
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             logger.exception("registry.list failed")
-            raise HTTPException(status_code=500, detail=_safe_error(exc))
+            raise HTTPException(status_code=500, detail=_INTERNAL_ERROR)
 
         total = len(ids)
         sliced = ids[:limit]
@@ -576,6 +574,29 @@ def register_alpha_routes(
     # -----------------------------------------------------------------------
     # POST /alpha/bench
     # -----------------------------------------------------------------------
+
+    @app.post("/alpha/strategy", dependencies=[Depends(require_write_auth or require_auth)])
+    async def alpha_strategy(payload: AlphaStrategyRequest) -> dict[str, Any]:
+        """Create one sandbox run and return its immutable report reference."""
+        from src.config.accessor import get_env_config
+        from src.tools.path_utils import FileRoots
+
+        sem = _get_bench_semaphore()
+        if sem.locked():
+            raise HTTPException(429, "Alpha workers busy. Retry after the current runs finish.")
+        async with sem:
+            try:
+                result = await asyncio.to_thread(
+                    run_strategy, payload, roots=FileRoots.from_config(get_env_config().api)
+                )
+            except (ValueError, KeyError) as exc:
+                raise HTTPException(422, str(exc)) from exc
+        if result["status"] != "ok":
+            raise HTTPException(422, f"Check daily OHLCV coverage and warmup for run {result['run_id']}")
+        receipt = {k: result[k] for k in ("run_id", "report_sha256", "status")}
+        if record := result.get("bench_record"):
+            receipt["bench_record"] = {k: record[k] for k in ("status", "idea_id") if k in record}
+        return receipt
 
     @app.post(
         "/alpha/bench",
@@ -665,7 +686,7 @@ def register_alpha_routes(
                         job = ALPHA_BENCH_JOBS.get(job_id)
                         if job is not None and job["status"] not in ("done", "error"):
                             job["status"] = "error"
-                            job["error"] = "internal error; see server logs"
+                            job["error"] = _INTERNAL_ERROR
                             job["_finished_at"] = time.time()
 
         task = asyncio.create_task(_runner())
@@ -760,7 +781,7 @@ def register_alpha_routes(
                         job = ALPHA_COMPARE_JOBS.get(job_id)
                         if job is not None and job["status"] not in ("done", "error"):
                             job["status"] = "error"
-                            job["error"] = "internal error; see server logs"
+                            job["error"] = _INTERNAL_ERROR
                             job["_finished_at"] = time.time()
 
         task = asyncio.create_task(_runner())

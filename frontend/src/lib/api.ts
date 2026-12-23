@@ -1,5 +1,7 @@
+import { downloadBlob } from "@/lib/download";
 import i18n from "@/i18n";
 import { authHeaders, withAuthTicket } from "@/lib/apiAuth";
+import { fetchWithTimeout, RequestTimeoutError, REQUEST_TIMEOUT_MS } from "@/lib/apiTransport";
 import type {
   OptionsChainResponse,
   OptionsPayoffRequest,
@@ -13,9 +15,6 @@ import type {
 } from "@/components/desk/types";
 
 const BASE = "";
-const configuredTimeout = Number(import.meta.env.VITE_API_TIMEOUT_MS);
-const REQUEST_TIMEOUT_MS = Number.isFinite(configuredTimeout) && configuredTimeout > 0
-  ? configuredTimeout : 120_000;
 const METADATA_TIMEOUT_MS = Math.min(REQUEST_TIMEOUT_MS, 15_000);
 
 /** Bound both the connection and body read; never automatically replay writes. */
@@ -25,21 +24,13 @@ async function performRequest<T>(
   read: (response: Response) => Promise<T>,
   timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<T> {
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-  const abort = () => controller.abort(options.signal?.reason);
-  if (options.signal?.aborted) abort();
-  else options.signal?.addEventListener("abort", abort, { once: true });
   try {
-    const response = await fetch(`${BASE}${path}`, { ...options, signal: controller.signal });
-    if (!response.ok) throw await errorFromResponse(response);
-    return await read(response);
+    return await fetchWithTimeout(`${BASE}${path}`, options, async (response) => {
+      if (!response.ok) throw await errorFromResponse(response);
+      return read(response);
+    }, timeoutMs);
   } catch (error) {
-    if (timedOut) {
+    if (error instanceof RequestTimeoutError) {
       const mutation = options.method && !["GET", "HEAD"].includes(options.method.toUpperCase());
       throw new ApiError(i18n.t(mutation ? "connection.requestTimeoutMutation" : "connection.requestTimeout"), 0, "request_timeout");
     }
@@ -48,20 +39,12 @@ async function performRequest<T>(
       throw new ApiError(i18n.t("connection.requestFailed"), 0, "network_error");
     }
     throw error;
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener("abort", abort);
   }
 }
 
 export async function downloadGeneratedReport(reportId: string, filename: string): Promise<void> {
   const blob = await performRequest(`/api/reports/${encodeURIComponent(reportId)}`, { headers: authHeaders() }, (response) => response.blob());
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(blob, filename, 1000);
 }
 
 export class ApiError extends Error {
@@ -505,10 +488,10 @@ export interface UploadResult {
   filename: string;
 }
 
-async function uploadFile(file: File): Promise<UploadResult> {
+async function uploadFile(file: File, signal?: AbortSignal): Promise<UploadResult> {
   const form = new FormData();
   form.append("file", file);
-  return performRequest("/upload", { method: "POST", headers: authHeaders(), body: form }, (res) => res.json());
+  return performRequest("/upload", { method: "POST", headers: authHeaders(), body: form, signal }, (res) => res.json());
 }
 
 function appendQueryParam(url: string, key: string, value: string): string {
@@ -968,10 +951,10 @@ export interface SoftwareUpdate {
   recovery?: string;
 }
 
-async function reportFile(row: Pick<PublishedReport, "source" | "run_id" | "variant" | "version">, part: ReportPart) {
+async function reportFile(row: Pick<PublishedReport, "source" | "run_id" | "variant" | "version">, part: ReportPart, signal?: AbortSignal) {
   const params = new URLSearchParams({ version: row.version, part, variant: row.variant });
   const path = `/api/reports/${row.source}/${encodeURIComponent(row.run_id)}/export?${params}`;
-  return performRequest(path, { headers: authHeaders() }, (response) => response.blob());
+  return performRequest(path, { headers: authHeaders(), signal }, (response) => response.blob());
 }
 
 function publishedDeskReport(id: string, version: string) {
@@ -1114,9 +1097,13 @@ export const api = {
   getRunAttribution: (id: string, scope?: RunDetailParams) =>
     reportPart<AttributionResponse>(id, "attribution", scope),
   getRunPine: (id: string) => request<PineScriptResult>(`/runs/${id}/pine`),
+  searchSessions: (q: string, signal?: AbortSignal) =>
+    request<Pick<SessionItem, "session_id" | "title">[]>("/api/sessions/search", {
+      method: "POST", body: JSON.stringify({ q }), signal,
+    }, METADATA_TIMEOUT_MS),
   listSessions: () => request<SessionItem[]>("/sessions", undefined, METADATA_TIMEOUT_MS),
   // Web chat attaches to a research project on the first research save (#2518).
-  createSession: (title?: string) => request<SessionItem>("/sessions", { method: "POST", body: JSON.stringify({ title: title || "", config: { attach_policy: "auto" } }) }),
+  createSession: (title?: string, modelSelection?: ModelChoice) => request<SessionItem>("/sessions", { method: "POST", body: JSON.stringify({ title: title || "", config: { attach_policy: "auto", model_selection: modelSelection } }) }),
   getSessionProject: (sid: string) =>
     request<{ project: SessionProject | null }>(`/sessions/${encodeURIComponent(sid)}/project`),
   /** Pin a project to an idle session, or detach it with null; 409 while a turn runs or input waits. */
@@ -1249,12 +1236,7 @@ export const api = {
         ? await publishedDeskReport(id, version)
         : await performRequest(`/api/desk/runs/${encodeURIComponent(id)}/report`, { headers: authHeaders() },
           (response) => response.blob());
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "report.md";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(blob, "report.md", 1000);
     },
   },
 
@@ -1268,6 +1250,10 @@ export const api = {
     request<{ status: string }>(`/api/desk/runs/${id}/cancel`, { method: "POST" }),
   retryDeskRun: (id: string, resume = false) =>
     request<{ id: string; status: string; preset_name: string }>(`/api/desk/runs/${id}/retry${resume ? "?resume=true" : ""}`, { method: "POST" }),
+  getLLMReadiness: (selection: Pick<SessionModelSelection, "provider" | "model"> | null, signal: AbortSignal) => {
+    const query = selection ? "?" + new URLSearchParams({ provider: selection.provider ?? "", model: selection.model ?? "" }) : "";
+    return request<LLMReadiness>(`/api/system/llm-readiness${query}`, { signal }, METADATA_TIMEOUT_MS);
+  },
   getLLMSettings: () => request<LLMSettings>("/settings/llm"),
   updateLLMSettings: (settings: UpdateLLMSettingsRequest) =>
     request<LLMSettings>("/settings/llm", {
@@ -1847,6 +1833,8 @@ export type ReportSource = "review" | "research" | "backtest" | "desk" | "portfo
 export type ReportPart = "metrics" | "trades" | "equity" | "positions" | "targets" | "pdf" | "markdown" | "analysis";
 export interface PublishedReport extends RunListItem {
   source: ReportSource;
+  evaluation_start_date?: string;
+  observed_period?: [string, string];
   project_id?: string;
   project_revision?: string;
   study_action?: LabAction;
@@ -2363,6 +2351,15 @@ export interface SessionItem {
   forked_from_turn_id?: string | null;
 }
 
+export type ModelChoice = { provider: string; model: string; reasoning_effort: string };
+export interface LLMReadiness {
+  ready: boolean;
+  provider: string;
+  model: string;
+  source: "saved_settings" | "process_environment" | "session" | "server_default";
+  reason: "missing_provider" | "missing_model" | "missing_key" | "missing_login" | "unavailable" | null;
+}
+
 export interface SessionModelSelection {
   session_id: string;
   source: "session" | "inherited";
@@ -2758,10 +2755,6 @@ export interface HaltLiveResponse {
   sentinel: string;
 }
 
-export interface LiveAuthorizeRequest {
-  broker: string;
-}
-
 export interface LiveAuthorizeResponse {
   broker: string;
   connector_profile: string;
@@ -2804,11 +2797,7 @@ export interface LiveRunnerLiveness {
   last_tick_age_seconds?: number | null;
 }
 
-export interface LiveBrokerAuthStatus {
-  broker: string;
-  oauth_token_present: boolean;
-  is_live_broker: boolean;
-  /** Optional during rolling upgrades from OAuth-only runtime responses. */
+interface BrokerConnectionStatus {
   profile_id?: string | null;
   transport?: string | null;
   connection_state?: string | null;
@@ -2823,20 +2812,14 @@ export interface LiveBrokerAuthStatus {
   error?: string | null;
 }
 
-export interface ConnectorVerifyResponse {
+export interface LiveBrokerAuthStatus extends BrokerConnectionStatus {
+  broker: string;
+  oauth_token_present: boolean;
+  is_live_broker: boolean;
+}
+
+export interface ConnectorVerifyResponse extends BrokerConnectionStatus {
   status?: string;
-  profile_id?: string | null;
-  transport?: string | null;
-  connection_state?: string | null;
-  configured?: boolean | null;
-  credential_source?: string | null;
-  sdk_installed?: boolean | null;
-  last_checked_at?: string | null;
-  environment_identity?: string | null;
-  readonly?: boolean | null;
-  capabilities?: string[] | null;
-  error_code?: string | null;
-  error?: string | null;
   [key: string]: unknown;
 }
 
@@ -2936,6 +2919,7 @@ export interface BackgroundTask {
 }
 
 export interface ThreadDisplayItem {
+  observed_prices?: import("@/types/agent").ObservedPrices[];
   origin?: "background";
   seq: number;
   /** Epoch seconds. */
@@ -2992,16 +2976,6 @@ export interface ThreadPage {
   cursor: number;
 }
 
-export interface ToolTrailItem {
-  tool: string;
-  status: "running" | "ok" | "error";
-  arguments?: Record<string, string>;
-  elapsed_ms?: number;
-  preview?: string;
-  call_id?: string;
-  timestamp?: number;
-}
-
 export interface PaperPosition { symbol: string; qty: number; avg_cost: number | string }
 export interface PaperSummary {
   interval?: "1D" | "5m";
@@ -3033,7 +3007,7 @@ export interface PaperAccount extends PaperSummary {
   };
   comparison?:Comparison|null;
   fx_orders?:{id:string;from_ccy:string;to_ccy:string;from_amount:string;to_amount:string|null;status:string}[];
-  cash: Record<string, string>; positions: PaperPosition[]; nav: PaperPoint[];
+  cash: Record<string, string>; positions: PaperPosition[]; nav: PaperPoint[]; drawdowns?: Record<string, number>;
   report: {
     periods?: ReturnPeriod[];
     total_return: number | null;
@@ -3041,7 +3015,7 @@ export interface PaperAccount extends PaperSummary {
     gap?: { date: string; reason: "pending" | "invalid" | "excluded" | "nonpositive_base" };
   };
   orders: {id: string; symbol: string; side: string; qty: number; status: string; reason_code?: string}[];
-  fills: {id: string; fill_instant?: string; session_date: string; symbol: string; side: string; qty: number; price: string; fee: string}[];
+  fills: {id: string; currency?: string | null; fill_instant?: string; session_date: string; symbol: string; side: string; qty: number; price: string; fee: string}[];
   events: {id: number; instant: string; code: string; detail: Record<string,unknown>}[];
   versions: {binding_id: string; sha256: string; stored_at_utc: string}[];
 }

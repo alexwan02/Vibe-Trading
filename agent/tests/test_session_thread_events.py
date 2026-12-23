@@ -8,7 +8,7 @@ the transient in-memory buffer has rotated.
 from __future__ import annotations
 
 from src.product.tool_policy import ToolPolicy
-from src.config.accessor import get_env_config
+from src.config.accessor import get_env_config, reset_env_config
 
 
 import asyncio
@@ -597,10 +597,8 @@ def test_thread_endpoint_pages_display_items_by_seq(tmp_path: Path, monkeypatch)
 
 @pytest.fixture
 def api_key(monkeypatch: pytest.MonkeyPatch):
-    from src.config.accessor import reset_env_config
 
     monkeypatch.setenv("API_AUTH_KEY", "secret")
-    monkeypatch.setattr(api_server, "_API_KEY", "secret")
     reset_env_config()
     yield
     reset_env_config()
@@ -690,3 +688,26 @@ def test_thread_keeps_clean_tool_result_formatting(tmp_path):
     first, second = thread.read()
     assert first.get("content") == compact_json
     assert "fixture-private-value" not in second.get("content")
+
+
+def test_verified_closes_match_in_history_and_event_replay(tmp_path, monkeypatch):
+    service, session, thread = _seed_session(tmp_path, monkeypatch)
+    tid = "12aabbccdd34"
+    thread.append("turn_start", tid, prompt="Analyze", provider="p", model="m")
+    payload = {
+        "ABC": [{"trade_date": f"2026-01-0{i}", "open": 5, "high": 8, "low": 4, "close": i} for i in (5, 6, 7)],
+        "_coverage": {"ABC": {"coverage_verified": True, "sampled": False, "expected_rows": 3}},
+        "_provenance": {"ABC": {"source": "local", "timestamp_basis": "session_date"}},
+        "_request_window": {"analysis_start": "2026-01-06", "analysis_end": "2026-01-07"},
+    }
+    thread.append("tool_result", tid, tool_call_id="daily", name="get_market_data", status="ok", content=json.dumps(payload))
+    thread.append("turn_end", tid, status="completed")
+    client = TestClient(api_server.app, client=("127.0.0.1", 50000))
+    url = f"/sessions/{session.session_id}"
+    closer = threading.Timer(0.5, lambda: service.event_bus.clear(session.session_id))
+    frames = _frames(client, f"{url}/events?cursor=0", closer)
+    streamed, = [d["item"] for _, kind, d in frames if kind == "item.completed"
+                 and d["item"].get("tool_call_id") == "daily"]
+    saved = client.get(f"{url}/thread").json()["items"][-2]
+    assert saved["observed_prices"] == streamed["observed_prices"]
+    assert saved["observed_prices"][0]["closes"] == [6, 7]

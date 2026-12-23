@@ -153,19 +153,35 @@ jobs:
         # tests skip without statsmodels/arch, and skipped is not tested.
         # BaoStock-backed history contract tests exercise the real SDK with
         # controlled replies, so install the existing optional source extra.
-        run: pip install -e ".[dev,openbb,stats,anthropic,matrix]"
+        # The execution extra installs Nautilus Trader on Python >= 3.12.
+        # Exercise both ib_async generations with offline TWS callbacks.
+        # The other broker SDKs run on 3.11 with offline replies or loopback servers.
+        run: |
+          extras=dev,openbb,stats,anthropic,matrix,execution,ibkr
+          if [[ "${{ matrix.python-version }}" == "3.11" ]]; then
+            extras+=,dhan,longbridge,okx,shoonya,zerodha
+            sdks=(alpaca-py==0.45.0 futu-api==10.12.7208 ib_async==2.2.0 tigeropen==3.9.5)
+          else
+            sdks=(ib_async==3.1.0)
+          fi
+          python -m pip install -e ".[$extras]" "${sdks[@]}"
 
       - name: Verify optional extras under test are importable
         if: needs.change-scope.outputs.scope == 'full'
         # Fails loudly if an extra stops resolving, instead of letting its
         # suite silently degrade to skips.
         run: |
+          python -c "import ib_async; print('ib_async', ib_async.__version__)"
           python -c "import nio; from src.channels.matrix import MatrixChannel"
           python -c "import openbb_ai, importlib.metadata as m; print('openbb-ai', m.version('openbb-ai'))"
           python -c "import statsmodels; print('statsmodels', statsmodels.__version__)"
           python -c "import arch; print('arch', arch.__version__)"
           python -c "import baostock; print('baostock imported')"
           python -c "import langchain_anthropic; print('langchain-anthropic', langchain_anthropic.__version__)"
+
+      - name: Verify Nautilus Trader
+        if: needs.change-scope.outputs.scope == 'full' && matrix.python-version == '3.14'
+        run: python -c "import nautilus_trader; print(nautilus_trader.__version__)"
 
       - name: Repository safety gates
         if: needs.change-scope.outputs.scope == 'full'
@@ -193,7 +209,50 @@ jobs:
         # the suite never silently switches state on env presence.
         # Coverage is not collected: nothing consumed it (fail_under = 0, no
         # upload), and on 3.11 its tracer was most of the job's runtime.
-        run: pytest -n auto --reruns 2 --reruns-delay 1 --ignore=agent/tests/e2e_backtest --ignore=agent/tests/test_e2e_harness_v2.py --tb=short -v
+        run: pytest -n auto --reruns 2 --reruns-delay 1 --ignore=agent/tests/e2e_backtest --ignore=agent/tests/test_e2e_harness_v2.py --tb=short -v --junitxml="$RUNNER_TEMP/pytest.xml"
+
+      - name: Check broker SDK and Nautilus Trader test coverage
+        if: needs.change-scope.outputs.scope == 'full'
+        # Require IBKR on both interpreters, other broker SDKs on 3.11
+        # and Nautilus Trader on 3.14. A skipped case fails the job.
+        run: |
+          python - "$RUNNER_TEMP/pytest.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          suites = {
+              (3, 11): {
+                  "test_alpaca_sdk_reads": 28,
+                  "test_connection_routes": 157,
+                  "test_dhan_period_reject": 5,
+                  "test_futu_bound_reads": 41,
+                  "test_india_account_reads": 69,
+                  "test_longbridge_portfolio": 26,
+                  "test_okx_read_evidence": 116,
+                  "test_sdk_order_gate": 275,
+                  "test_tiger_sdk_reads": 27,
+                  "test_zerodha_sdk": 51,
+              },
+              (3, 14): {
+                  "test_execution_replay": 93,
+                  "test_minute_portfolio": 41,
+                  "test_alpha_strategy_v2": 29,
+              },
+          }
+          report = ElementTree.parse(sys.argv[1])
+          required = suites[sys.version_info[:2]] | {
+              "test_ibkr_local": 39,
+              "test_ibkr_scoped_reads": 24,
+          }
+          for suite, minimum in required.items():
+              cases = report.findall(f".//testcase[@classname='agent.tests.{suite}']")
+              # Reruns can add extra XML entries for one parametrized case.
+              names = {case.attrib["name"] for case in cases}
+              skipped = [case.get("name") for case in cases if case.find("skipped") is not None]
+              if skipped or len(names) < minimum:
+                  sys.exit(f"{suite}: expected at least {minimum} cases, got {len(names)}, skipped {skipped}")
+              print(f"{suite}: {len(names)} passed")
+          PY
 
   frontend:
     name: frontend

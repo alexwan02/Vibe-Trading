@@ -1,11 +1,11 @@
 import { useRef } from "react";
 import i18n from "@/i18n";
 import type { EquityPoint } from "@/lib/api";
-import { getChartTheme } from "@/lib/chart-theme";
+import { chartLegendAndToolbox, crosshairTooltip, getChartTheme } from "@/lib/chart-theme";
 import { abbreviateNum } from "@/lib/formatters";
 import { escapeHtml } from "@/lib/escapeHtml";
 import { useChartLifecycle } from "@/hooks/useChartLifecycle";
-import type { DrawdownZone } from "@/lib/tearsheet";
+import { reportNumber, type DrawdownZone } from "@/lib/tearsheet";
 import { formatBarTime, useBarTimeMode } from "@/lib/barTime";
 
 interface Props {
@@ -24,40 +24,33 @@ export function EquityChart({ data, height = 300, drawdownZones }: Props) {
     const zones = drawdownZones ?? [];
 
     const dates = data.map((d) => d.time);
-    const equity = data.map((d) => Number(d.equity));
-    const drawdown = data.map((d) => (Number(d.drawdown) * 100).toFixed(2));
-    const minDD = Math.min(...drawdown.map(Number));
+    const equity = data.map((d) => reportNumber(d.equity));
+    const drawdown = data.map((d) => {
+      const value = reportNumber(d.drawdown);
+      return value === null ? null : value * 100;
+    });
+    const minDD = drawdown.reduce<number | null>((min, value) =>
+      value === null ? min : min === null ? value : Math.min(min, value), null);
 
     return {
       backgroundColor: "transparent",
       tooltip: {
-        trigger: "axis",
-        axisPointer: { type: "cross" },
-        backgroundColor: t.tooltipBg,
-        borderColor: t.tooltipBorder,
-        textStyle: { color: t.tooltipText, fontSize: 11 },
+        ...crosshairTooltip(t),
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         formatter: (params: any) => {
           if (!Array.isArray(params) || !params.length) return "";
           let html = `<b>${escapeHtml(barLabel(params[0].axisValue))}</b>`;
           for (const p of params) {
-            const val = p.seriesName === "Drawdown%"
-              ? `${p.value}%`
-              : Number(p.value).toLocaleString();
+            const value = reportNumber(p.value);
+            const val = value === null ? "—" : p.seriesName === "Drawdown%"
+              ? `${value.toFixed(2)}%`
+              : value.toLocaleString();
             html += `<br/>${p.marker} ${p.seriesName}: <b>${val}</b>`;
           }
           return html;
         },
       },
-      toolbox: {
-        feature: {
-          saveAsImage: { title: "Save" },
-          restore: { title: "Reset" },
-        },
-        right: 8, top: 0,
-        iconStyle: { borderColor: t.textColor },
-      },
-      legend: { data: ["Equity", "Drawdown%"], textStyle: { color: t.textColor, fontSize: 11 }, right: 60, top: 4 },
+      ...chartLegendAndToolbox(t, ["Equity", "Drawdown%"]),
       grid: [
         { left: 8, right: 8, top: 36, height: "56%", containLabel: true },
         { left: 8, right: 8, top: "68%", height: "20%", containLabel: true },
@@ -106,9 +99,9 @@ export function EquityChart({ data, height = 300, drawdownZones }: Props) {
           data: drawdown, smooth: false, symbol: "none",
           lineStyle: { color: t.downColor, width: 1 },
           areaStyle: { color: t.downColor + "25" },
-          markLine: {
+          markLine: minDD === null ? undefined : {
             silent: true, symbol: "none",
-            data: [{ yAxis: minDD, label: { formatter: `Max DD: ${minDD}%`, position: "insideEndTop", fontSize: 10, color: t.downColor } }],
+            data: [{ yAxis: minDD, label: { formatter: `Max DD: ${minDD.toFixed(2)}%`, position: "insideEndTop", fontSize: 10, color: t.downColor } }],
             lineStyle: { color: t.downColor, type: "dashed", width: 1 },
           },
         },

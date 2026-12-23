@@ -47,7 +47,7 @@ vibe-trading provider list    # shared provider catalog as JSON (no credentials)
 | `/playbook` | Scheduled research templates (list / run / schedule) |
 | `/connector` | Trading connector profiles (status / start / halt) |
 | `/halt` | Kill switch — halt ALL live trading now |
-| `/resume` | Clear the kill switch (re-enable live trading) |
+| `/resume` | Clear the global kill switch after typing `yes` to re-enable live trading. To reopen a conversation, use `vibe-trading resume <session-id>` in your shell. |
 | `/data` | Data partner settings |
 | `/quit` | Exit (also: q, exit, :q) |
 
@@ -470,6 +470,8 @@ vibe-trading serve --port 8899
 | `GET` | `/runs/{run_id}/positions/sectors` | Sector classification for the selected holdings |
 | `GET` | `/runs/{run_id}/pine` | Multi-platform indicator export |
 | `POST` | `/sessions` | Create session |
+| `POST` | `/api/sessions/search` | Search indexed messages with `{"q":"valuation","limit":20}`. Returns session IDs and titles only. The query is limited to 500 characters and the result count to 50. |
+| `GET` | `/api/system/llm-readiness` | Check model configuration without sending a prompt. Omit both parameters for the server default or pass `provider` and `model` for a conversation override. |
 | `POST` | `/sessions/{id}/messages` | Send message |
 | `GET` | `/sessions/{id}/background` | List active tasks in this session without arguments or results |
 | `POST` | `/sessions/{id}/background/{task_id}/cancel` | Stop waiting for one task |
@@ -525,6 +527,28 @@ Interactive docs are available at `http://localhost:8899/docs` in keyless
 loopback development mode. When `API_AUTH_KEY` is configured, `/docs` and
 `/redoc` are disabled; authenticated tooling can fetch `/openapi.json` with an
 `Authorization: Bearer <key>` header.
+
+### Migrating Swarm API clients to Desk
+
+The old Swarm endpoints were removed in v0.1.21. Keep the same API authentication.
+
+| Old request | Desk request |
+|---|---|
+| `GET /swarm/presets` | `GET /api/desk/presets` for summaries. Use `GET /api/desk/catalog` for exact IDs in `templates` and `definitions`. |
+| `POST /swarm/runs` | `POST /api/desk/runs`. Replace `preset_name` with `definition_id` and keep the inputs in `user_vars`. |
+| `GET /swarm/runs/{id}` | `GET /api/desk/runs/{id}`. Poll the returned `id` and read `status`, `tasks` and `final_report`. |
+
+For example, send this JSON to `POST /api/desk/runs` to start the built-in committee.
+
+```json
+{"definition_id":"builtin/investment_committee","user_vars":{"target":"TSLA","market":"US"}}
+```
+
+For a migrated preset, use the exact `user/...` ID from the catalog. Filenames can be normalized.
+If a role falls below the match threshold, migration now pauses for review. Check
+`migration_report` in the catalog or `desk/migration_report.md` under the runtime directory.
+Review the suggested role and outputs, then update the source and run `vibe-trading desk migrate`.
+Previously published definitions remain available. Check their role assignments before reuse.
 
 ### Security defaults
 

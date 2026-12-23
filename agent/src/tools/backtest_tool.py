@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from src.tools.tool_errors import status_error
 from src.tools.path_utils import FileRoots
 
 from hashlib import sha256
@@ -18,6 +19,7 @@ from src.config.limits import TOOL_RESULT_LIMIT
 from src.core.runner import Runner
 from src.core.state import RunStateStore
 from src.projects.sdm_models import BENCH_TYPES
+from src.tools.backtest_progress import relay_progress
 from src.tools.backtest_summary import collect_ohlcv_paths, try_build_backtest_summary
 from src.tools.path_utils import safe_run_dir
 from src.tools.redaction import redact_text
@@ -253,7 +255,7 @@ def run_backtest(run_dir: str, *, roots: FileRoots) -> str:
     try:
         run_path = safe_run_dir(run_dir, roots=roots)
     except ValueError as exc:
-        return json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False)
+        return status_error(str(exc))
 
     config_path = run_path / "config.json"
     if not config_path.exists():
@@ -269,13 +271,13 @@ def run_backtest(run_dir: str, *, roots: FileRoots) -> str:
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
-        return json.dumps({"status": "error", "error": f"config.json parse error: {e}"}, ensure_ascii=False)
+        return status_error(f"config.json parse error: {e}")
 
     if "source" not in config:
-        return json.dumps({"status": "error", "error": "config.json missing 'source' field (tushare/okx/yfinance)"}, ensure_ascii=False)
+        return status_error("config.json missing 'source' field (tushare/okx/yfinance)")
 
     if config["source"] not in VALID_SOURCES:
-        return json.dumps({"status": "error", "error": f"source must be one of {VALID_SOURCES}, got: {config['source']}"}, ensure_ascii=False)
+        return status_error(f"source must be one of {VALID_SOURCES}, got: {config['source']}")
 
     signal_path = run_path / "code" / "signal_engine.py"
     if not signal_path.exists():
@@ -291,11 +293,6 @@ def run_backtest(run_dir: str, *, roots: FileRoots) -> str:
     agent_root = Path(__file__).resolve().parents[2]
     entry_script = agent_root / "backtest" / "runner.py"
 
-    source = config.get("source", "?")
-    emit_progress(
-        "simulate",
-        message=f"running backtest engine (source={source})",
-    )
     launch = _bench_launch(config)
     inputs = None
     if launch:
@@ -305,12 +302,13 @@ def run_backtest(run_dir: str, *, roots: FileRoots) -> str:
             launch = None
     runner = Runner(timeout=_backtest_timeout_seconds())
     try:
-        result = runner.execute(
-            entry_script,
-            run_path,
-            cwd=agent_root,
-            cli_args=[str(run_path)],
-        )
+        with relay_progress(run_path, config.get("codes")) as progress_args:
+            result = runner.execute(
+                entry_script,
+                run_path,
+                cwd=agent_root,
+                cli_args=[str(run_path), *progress_args],
+            )
     except subprocess.TimeoutExpired as exc:
         # The lifecycle block below is unreachable on a timeout, so record the
         # failure here — otherwise the run is indistinguishable from never-run
@@ -426,17 +424,50 @@ class BacktestTool(FileBoundTool, BaseTool):
         "execution.first_bar/last_bar delimit evaluation after warmup. Distinguish fill_count "
         "(individual executions) from trade_count. Verify signal timing separately."
     )
-    catalog_summary = "Run a backtest on a prepared run_dir (config.json plus signal_engine.py) and return metrics and artifact paths."
+    catalog_summary = "Backtest a prepared run_dir or build and evaluate an Alpha Zoo cash portfolio from alpha_strategy."
     parameters = {
         "type": "object",
         "properties": {
             "run_dir": {"type": "string", "description": "Path to the run directory"},
+            "alpha_strategy": {
+                "type": "object",
+                "description": (
+                    "Instead of a prepared run, supply alpha_ids, codes, start_date, end_date and top_n. "
+                    "Optional method (equal, explicit with weights, ic, icir), window, rebalance "
+                    "(daily, weekly, monthly), initial_cash, source (paper_raw for US/HK native bars and actions), slippage_bps, max_participation "
+                    "(fraction), adv_window, impact_coefficient, fees (market fee overrides), etfs, hk_lot_sizes, idea_id, membership [{known_on,day,members}], actions [{symbol,day,ratio,cash,pay_date,delist}] with raw local bars. "
+                    "For local or paper_raw, optional action_reference supplies separate source, source_sha256, "
+                    "codes, start, end and complete split and cash actions. Unscheduled dividends stay receivable."
+                ),
+            },
         },
-        "required": ["run_dir"],
     }
     repeatable = True
     is_readonly = False
 
     def execute(self, **kwargs) -> str:
         """Execute backtest."""
+        if kwargs.get("alpha_strategy") is not None:
+            return build_alpha_run(kwargs["alpha_strategy"], roots=self.roots)
+        if not kwargs.get("run_dir"):
+            return json.dumps({"status": "error", "error": "Supply run_dir or alpha_strategy"})
         return run_backtest(kwargs["run_dir"], roots=self.roots)
+
+
+def build_alpha_run(spec: dict, *, roots: FileRoots) -> str:
+    """Validate an Alpha Zoo specification and return the sandbox run receipt.
+
+    Args:
+        spec: Structured strategy inputs.
+        roots: Caller path policy.
+
+    Returns:
+        JSON success or validation error.
+    """
+    from src.factors.strategy_run import AlphaStrategyRequest, run_strategy
+
+    try:
+        result = run_strategy(AlphaStrategyRequest.model_validate(spec), roots=roots)
+    except (ValueError, KeyError) as exc:
+        result = {"status": "error", "error": str(exc)}
+    return json.dumps(result, ensure_ascii=False, allow_nan=False)

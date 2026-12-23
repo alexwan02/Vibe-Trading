@@ -10,22 +10,34 @@ For general project setup (`pip install -e ".[dev]"`, dev servers,
 `pytest --ignore=agent/tests/e2e_backtest`), see the README. For bug reports
 and feature requests, use the GitHub issue templates.
 
-## Pull requests during the cleanup
+## The cleanup is complete
 
-Thank you to everyone who has contributed to Vibe-Trading. The project is now
-going through a cleanup, and while it lasts I
-([@warren618](https://github.com/warren618)) write every change myself and do
-not accept new pull requests. Pull requests that are already open stay open,
-and I will go through them.
+I ([@warren618](https://github.com/warren618)) welcome external pull requests
+again. Thank you to everyone who helped find and fix bugs during the cleanup.
 
-[Issues](https://github.com/HKUDS/Vibe-Trading/issues) remain open to everyone:
-bug reports with a reproduction, evidence, root-cause analysis, proposed fixes
-and feature requests are all welcome. Generating code has become easy;
-understanding a problem, verifying the fix and maintaining it is the real work,
-and a good issue is the most useful help. When I fix an issue, the commit
-credits its author as co-author.
+**Bug fixes come first.** You can submit a fix directly without opening an
+issue or waiting for approval. Please focus on one problem, include steps to
+reproduce it and add a regression test. Link any related issue. A reproducible
+bug report is valuable even if you don't have a fix.
 
-This is temporary, and I will revisit it when the cleanup is finished.
+I also welcome repairs to existing data sources, compatibility fixes and
+performance improvements. For performance changes, include before and after
+measurements on the same workload.
+
+**I only accept new features in the six areas of the [2027 H1 roadmap](guides/project.md#-roadmap).**
+These are Workspace, Personal Agent, Connected Apps, Team Mode, Open Financial
+Data and Real-time Voice. This restriction applies to new features, including
+new markets, brokers, connectors, factors and data sources. Bug fixes are
+welcome throughout the project.
+
+[Open an issue](https://github.com/HKUDS/Vibe-Trading/issues/new/choose)
+first. Describe the use case and proposed scope. Wait for me to confirm the
+direction and mark the issue `accepted` before starting implementation.
+Keep the PR within that agreed scope.
+
+[Issues](https://github.com/HKUDS/Vibe-Trading/issues) are open for feedback
+on v0.1.21. Include your installed version, platform, what you expected and
+what happened. Remove credentials and account details from examples and logs.
 
 Pull requests and pushes that change only root README files and documentation
 images under `assets/` run the README link and repository safety checks. The
@@ -34,7 +46,8 @@ and manually dispatched CI runs use the full test matrix.
 
 The Web UI bounds API requests (including reading the response body) to two
 minutes by default. Set `VITE_API_TIMEOUT_MS` in `frontend/.env.local` before
-starting Vite or building the frontend to change this limit. Conversation-list
+starting Vite or building the frontend to change this limit. Values above 2,147,483,647 ms
+exceed the timer range and fall back to two minutes. Conversation-list
 requests use at most 15 seconds so an unavailable backend shows a connection
 error and a retry action promptly. Timed-out writes are never retried
 automatically: the server may still be processing them, so check the current

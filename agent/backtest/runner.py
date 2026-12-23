@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Literal, Optional
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 
+from backtest import progress
 from backtest.loaders.registry import (
     FALLBACK_CHAINS,
     LOADER_REGISTRY,
@@ -52,7 +53,6 @@ from backtest.loaders.base import (
 # from ``backtest.runner``.
 from backtest.engines._market_hooks import (  # noqa: F401  (re-exported)
     _detect_market,
-    _detect_submarket,
     _is_china_futures,
     matched_market,
     strip_local_prefix,
@@ -843,24 +843,80 @@ _CLOCK_READS = frozenset({
 })
 
 
-def _replay_path(expr, imports):
+def _literal_index(node):
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub)
+            and isinstance(node.operand, ast.Constant) and type(node.operand.value) is int):
+        return -node.operand.value
+    return None
+
+
+def _literal_item(expr):
+    """Resolve only explicit constant subscripts without executing user code."""
+    if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
+            and expr.func.attr == "get" and isinstance(expr.func.value, ast.Dict)
+            and 1 <= len(expr.args) <= 2 and isinstance(expr.args[0], ast.Constant)
+            and all(isinstance(k, ast.Constant) for k in expr.func.value.keys)):
+        mapping = expr.func.value
+        for key, value in reversed(list(zip(mapping.keys, mapping.values))):
+            if key.value == expr.args[0].value:
+                return value
+        return expr.args[1] if len(expr.args) == 2 else ast.Constant(value=None)
+    while isinstance(expr, ast.Subscript):
+        obj = expr.value
+        key = _literal_index(expr.slice)
+        if isinstance(obj, (ast.Tuple, ast.List)) and key is not None and -len(obj.elts) <= key < len(obj.elts):
+            expr = obj.elts[key]
+        elif (isinstance(obj, ast.Dict) and isinstance(expr.slice, ast.Constant)
+              and all(isinstance(k, ast.Constant) for k in obj.keys)):
+            values = [v for k, v in zip(obj.keys, obj.values) if k.value == expr.slice.value]
+            if not values:
+                break
+            expr = values[-1]
+        else:
+            break
+    return expr
+
+
+def _replay_path(expr, imports, texts=None):
+    expr = _literal_item(expr)
     if isinstance(expr, ast.Name):
         return imports.get(expr.id, expr.id)
     if isinstance(expr, ast.Attribute):
-        root = _replay_path(expr.value, imports)
+        root = _replay_path(expr.value, imports, texts)
         return f"{root}.{expr.attr}" if root else ""
-    if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "getattr"
-            and len(expr.args) >= 2 and isinstance(expr.args[1], ast.Constant)):
-        root = _replay_path(expr.args[0], imports)
-        return f"{root}.{expr.args[1].value}" if root else ""
+    if isinstance(expr, ast.Call):
+        target = _replay_path(expr.func, imports, texts)
+        if target == "getattr" and len(expr.args) >= 2:
+            root = _replay_path(expr.args[0], imports, texts)
+            name = _literal_text(expr.args[1], texts or {})
+            return f"{root}.{name}" if root and name else ""
+        for cls in ("pandas.Timestamp", "datetime.datetime", "datetime.date"):
+            if target == cls or target in {cls + ".fromtimestamp", cls + ".fromisoformat"}:
+                return cls
     return ""
 
 
 def _literal_text(node, texts):
+    node = _literal_item(node)
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name):
         return texts.get(node.id)
+    if isinstance(node, ast.JoinedStr):
+        parts = [_literal_text(v.value if isinstance(v, ast.FormattedValue)
+                               and v.format_spec is None and v.conversion in (-1, 115) else v, texts)
+                 for v in node.values]
+        if all(p is not None for p in parts) and sum(map(len, parts)) <= 4096:
+            return "".join(parts)
+    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+        bounds = (node.slice.lower, node.slice.upper, node.slice.step)
+        indices = [_literal_index(v) for v in bounds]
+        if indices[2] != 0 and all(v is None or i is not None for v, i in zip(bounds, indices)):
+            value = _literal_text(node.value, texts)
+            if value is not None:
+                return value[slice(*indices)]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left, right = _literal_text(node.left, texts), _literal_text(node.right, texts)
         if left is not None and right is not None and len(left) + len(right) <= 4096:
@@ -872,6 +928,13 @@ def _literal_text(node, texts):
             if sep is not None and all(v is not None for v in parts):
                 if sum(map(len, parts)) + max(len(parts) - 1, 0) * len(sep) <= 4096:
                     return sep.join(parts)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "replace" and len(node.args) == 2 and not node.keywords):
+        text = _literal_text(node.func.value, texts)
+        old, new = (_literal_text(arg, texts) for arg in node.args)
+        if text is not None and old is not None and new is not None:
+            if len(text) + text.count(old) * (len(new) - len(old)) <= 4096:
+                return text.replace(old, new)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and not (node.args or node.keywords):
         transform = {"strip": str.strip, "lower": str.lower, "upper": str.upper, "casefold": str.casefold}
         text = _literal_text(node.func.value, texts)
@@ -880,23 +943,64 @@ def _literal_text(node, texts):
     return None
 
 
-def _clock_input(node, texts, clock_names):
-    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return any(_clock_input(item, texts, clock_names) for item in node.elts)
-    if isinstance(node, ast.Dict):
-        return any(_clock_input(item, texts, clock_names) for item in node.values)
-    if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+def _clock_inputs(node, texts, clock_names):
+    """Distinguish explicit wall-clock tokens from time-only strings."""
+    node = _literal_item(node)
+    if isinstance(node, ast.Name):
+        yield from clock_names.get(node.id, ())
+    text = (_literal_text(node, texts) or "").strip().lower()
+    if text in {"now", "today"}:
+        yield "clock"
+    elif re.fullmatch(r"\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:[ap]m)?\s*(?:z|utc|gmt|[+-]\d{2}:?\d{2})?", text):
+        # Without an explicit format pandas supplies today's date.
+        yield "time_only"
+    children = ()
+    if isinstance(node, ast.IfExp):
+        children = (node.body, node.orelse)
+    elif isinstance(node, ast.Starred):
+        children = (node.value,)
+    elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        children = node.elts
+    elif isinstance(node, ast.Dict):
+        children = node.values
+    elif isinstance(node, ast.Subscript):
+        container = node.value
+        if isinstance(container, ast.Attribute) and container.attr in {"iloc", "iat", "loc", "at"}:
+            container = container.value
+        children = (container,)
+    elif isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
         kind = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
-        if kind in {"array", "asarray", "Series", "Index"}:
-            return any(_clock_input(x, texts, clock_names) for x in [
-                *node.args[:1], *(kw.value for kw in node.keywords if kw.arg in {"object", "a", "data"})
-            ])
-    if isinstance(node, ast.Name) and node.id in clock_names:
-        return True
-    return (_literal_text(node, texts) or "").strip().lower() in {"now", "today"}
+        if isinstance(node.func, ast.Attribute) and kind in {"to_list", "tolist", "to_numpy"}:
+            children = (node.func.value,)
+        elif kind in {"array", "asarray", "Series", "Index"}:
+            children = [*node.args[:1], *(kw.value for kw in node.keywords if kw.arg in {"object", "a", "data"})]
+    for child in children:
+        yield from _clock_inputs(child, texts, clock_names)
 
 
-def _missing_seed(node, nulls):
+def _missing_seed(node, nulls, imports):
+    node = _literal_item(node)
+    # Only resolve positional access on a literal Series. A label lookup or
+    # unknown container could have different semantics.
+    if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute)
+            and node.value.attr in {"iat", "iloc"} and isinstance(node.value.value, ast.Call)):
+        source = node.value.value
+        if _replay_path(source.func, imports) == "pandas.Series":
+            items = source.args[0] if source.args else next(
+                (kw.value for kw in source.keywords if kw.arg == "data"), None
+            )
+            if isinstance(items, (ast.List, ast.Tuple)):
+                node = _literal_item(ast.Subscript(value=items, slice=node.slice, ctx=ast.Load()))
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.Or):
+            return _missing_seed(node.values[-1], nulls, imports)
+        return any(_missing_seed(v, nulls, imports) for v in node.values)
+    if isinstance(node, ast.IfExp):
+        return any(_missing_seed(v, nulls, imports) for v in (node.body, node.orelse))
+    if isinstance(node, ast.Starred):
+        args = node.value
+        return (not isinstance(args, (ast.List, ast.Tuple)) or not args.elts
+                or _missing_seed(args.elts[0], nulls, imports))
     return (node is None or isinstance(node, ast.Constant) and node.value is None
             or isinstance(node, ast.Name) and node.id in nulls)
 
@@ -925,7 +1029,7 @@ def _check_replay_input(call, imports, texts, clock_names, nulls):
     from backtest.strategy_replay import SKLEARN_IMPORTS
 
     func = call.func
-    path = _replay_path(func, imports)
+    path = _replay_path(func, imports, texts)
     method = func.attr if isinstance(func, ast.Attribute) else path.rsplit(".", 1)[-1]
     if (isinstance(func, ast.Attribute) and method in {"sample", "rvs"}
             or path.startswith(("scipy.", "pandas.")) and method in {"sample", "rvs"}
@@ -933,14 +1037,16 @@ def _check_replay_input(call, imports, texts, clock_names, nulls):
         seed = next((kw.value for kw in call.keywords if kw.arg == "random_state"), None)
         if method == "sample" and len(call.args) > 4:
             seed = call.args[4]
-        if _missing_seed(seed, nulls):
+        if _missing_seed(seed, nulls, imports):
             raise ValueError(f"Strategy uses ambient randomness. Supply random_state to {method}.")
     if method == "astype" and isinstance(func, ast.Attribute):
         dtype = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg == "dtype"), None)
-        if (_is_datetime_dtype(dtype, imports, texts) and _clock_input(func.value, texts, clock_names)):
+        if (_is_datetime_dtype(dtype, imports, texts) and any(_clock_inputs(func.value, texts, clock_names))):
             raise ValueError("Strategy reads the wall clock. Use the last completed bar timestamp.")
     if not path:
         return
+    if path in {"setattr", "delattr"} and call.args:
+        _check_shared_setting(_replay_path(call.args[0], imports, texts))
     if path == "id" or (path == "hash" and call.args and _process_hash(call.args[0], imports, texts)):
         raise ValueError("Strategy uses process identity. Use a stable symbol or a fixed seed.")
     datetime_array = False
@@ -949,12 +1055,16 @@ def _check_replay_input(call, imports, texts, clock_names, nulls):
         if len(call.args) > 1:
             dtype = call.args[1]
         datetime_array = _is_datetime_dtype(dtype, imports, texts)
+    # An explicit strptime format gives omitted fields a fixed default.
+    fixed_format = path == "pandas.to_datetime" and any(
+        kw.arg == "format" and "%" in (_literal_text(kw.value, texts) or "") for kw in call.keywords
+    )
     if path in _CLOCK_READS or ((datetime_array or path in {
         "pandas.Timestamp", "pandas.to_datetime", "pandas.DatetimeIndex", "numpy.datetime64",
         "pandas.date_range", "pandas.bdate_range",
-    }) and any(_clock_input(arg, texts, clock_names) for arg in [
+    }) and any(kind == "clock" or not fixed_format for arg in [
         *call.args[:2], *(kw.value for kw in call.keywords if kw.arg in {None, "arg", "data", "start", "end", "ts_input", "object", "a"}),
-    ])):
+    ] for kind in _clock_inputs(arg, texts, clock_names))):
         raise ValueError("Strategy reads the wall clock. Use the last completed bar timestamp.")
     if path in {
         "numpy.seterr", "numpy.seterrcall", "numpy.set_printoptions",
@@ -966,7 +1076,7 @@ def _check_replay_input(call, imports, texts, clock_names, nulls):
             seed = call.args[0] if call.args else next(
                 (kw.value for kw in call.keywords if kw.arg in {"seed", "x"}), None
             )
-            if not _missing_seed(seed, nulls):
+            if not _missing_seed(seed, nulls, imports):
                 return
         raise ValueError("Strategy uses ambient randomness. Use a local generator with an explicit seed.")
     if path.startswith("pandas.read_") or path in {"numpy.load", "numpy.loadtxt", "numpy.genfromtxt"}:
@@ -978,6 +1088,12 @@ def _check_replay_input(call, imports, texts, clock_names, nulls):
             isinstance(source, ast.Constant) and source.value is None
         ):
             raise ValueError("Strategy reads an external dataset. Supply versioned history through data_map.")
+
+
+def _check_shared_setting(path):
+    shared = ("pandas.options", "decimal.DefaultContext", "decimal.BasicContext", "decimal.ExtendedContext")
+    if any(path == name or path.startswith(name + ".") for name in shared):
+        raise ValueError("Strategy changes global settings. Use a scoped context manager inside the decision.")
 
 
 def _scan_runtime_reachable(tree: ast.Module) -> None:
@@ -1007,8 +1123,13 @@ def _scan_runtime_reachable(tree: ast.Module) -> None:
     worklist: list[ast.AST] = [
         m for m in engine_cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
     ]
+    methods = {m.name: m for m in worklist}
     aliases = _module_level_forbidden_aliases(tree)
     imports = _strategy_imports(tree.body)
+    # Propagate explicit nulls across direct helper calls, including nested
+    # forwarding. Rescan only when a new parameter becomes nullable so a
+    # recursive helper terminates and call order cannot hide an unseeded draw.
+    nullable: dict[int, set[str]] = {}
     visited: set[int] = set()
     while worklist:
         fn = worklist.pop()
@@ -1016,37 +1137,79 @@ def _scan_runtime_reachable(tree: ast.Module) -> None:
             continue
         visited.add(id(fn))
         local = imports | _strategy_imports(ast.walk(fn))
-        texts, clock_names, nulls = {}, set(), set()
+        texts, clock_names, nulls = {}, {}, nullable.get(id(fn), set()).copy()
 
         def bind(stmt):
             if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None:
                 return
             value = stmt.value
-            path = _replay_path(value, local)
+            path = _replay_path(value, local, texts)
             text = _literal_text(value, texts)
-            clock = _clock_input(value, texts, clock_names)
-            null = _missing_seed(value, nulls)
+            clock = set(_clock_inputs(value, texts, clock_names))
+            null = _missing_seed(value, nulls, local)
             for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
                 if isinstance(target, ast.Name):
                     if path:
                         local[target.id] = path
                     texts[target.id] = text
                     if clock:
-                        clock_names.add(target.id)
+                        clock_names.setdefault(target.id, set()).update(clock)
                     if null:
                         nulls.add(target.id)
 
         for stmt in tree.body:
             bind(stmt)
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            params = fn.args
+            positional = params.posonlyargs + params.args
+            for arg, default in [
+                *zip(reversed(positional), reversed(params.defaults)),
+                *zip(params.kwonlyargs, params.kw_defaults),
+            ]:
+                if default is not None:
+                    bind(ast.Assign(targets=[ast.Name(id=arg.arg)], value=default))
         # Walk expressions before later reassignments can hide the values
         # supplied at a call site. Keep potential clock/null inputs across branches.
         for node in sorted(ast.walk(fn), key=lambda n: getattr(n, "lineno", 0)):
             bind(node)
             _reject_forbidden_node(node)
-            if isinstance(node, (ast.Attribute, ast.Call)) and _replay_path(node, local) in _CLOCK_READS:
+            if isinstance(node, ast.Name) and node.id in {"__file__", "__cached__"}:
+                raise ValueError("Strategy uses a process-specific path. Use the supplied history.")
+            if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                target = node.value if isinstance(node, ast.Subscript) else node
+                _check_shared_setting(_replay_path(target, local, texts))
+            if isinstance(node, (ast.Attribute, ast.Call)) and _replay_path(node, local, texts) in _CLOCK_READS:
                 raise ValueError("Strategy reads the wall clock. Use the last completed bar timestamp.")
             if isinstance(node, ast.Call):
                 _check_replay_input(node, local, texts, clock_names, nulls)
+                path = _replay_path(node.func, local, texts)
+                bound = path.startswith("self.")
+                if bound:
+                    helper = methods.get(path.removeprefix("self."))
+                elif isinstance(node.func, ast.Lambda):
+                    helper = node.func
+                else:
+                    helper = module_helpers.get(path)
+                if isinstance(helper, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    positional = helper.args.posonlyargs + helper.args.args
+                    if bound:
+                        positional = positional[1:]
+                    args = []
+                    for arg in node.args:
+                        if isinstance(arg, ast.Starred):
+                            if not isinstance(arg.value, (ast.Tuple, ast.List)):
+                                break
+                            args.extend(arg.value.elts)
+                        else:
+                            args.append(arg)
+                    supplied = [(p.arg, arg) for p, arg in zip(positional, args)]
+                    supplied.extend((kw.arg, kw.value) for kw in node.keywords if kw.arg)
+                    pending = {name for name, value in supplied if _missing_seed(value, nulls, local)}
+                    known = nullable.setdefault(id(helper), set())
+                    if pending - known:
+                        known.update(pending)
+                        visited.discard(id(helper))
+                        worklist.append(helper)
             elif isinstance(node, (ast.Global, ast.Nonlocal)):
                 raise ValueError("Strategy state cannot depend on earlier invocations. Use the supplied history.")
             if isinstance(node, ast.Name) and node.id in aliases:
@@ -1116,9 +1279,8 @@ def _validate_signal_engine_class(engine_cls) -> None:
 
 
 # --- Market detection ---
-# ``_MARKET_PATTERNS``, ``_detect_market``, ``_is_china_futures``,
-# ``_detect_submarket`` are imported from ``_market_hooks`` above and
-# re-exported here for back-compat (swarm/grounding.py, tests).
+# Symbol-classification helpers imported from ``_market_hooks`` also serve
+# callers that still import them from this module.
 
 # Back-compat: market type -> legacy source name (for engine selection & metrics)
 _MARKET_TO_SOURCE = {
@@ -1293,40 +1455,21 @@ def _selected_factor_specs(config: dict) -> list[Any]:
     return specs
 
 
-def _fund_columns_required(selected_factors: Iterable[Any]) -> list[str]:
-    """Collect requested ``fund:*`` panel columns from selected factors.
+def _prefixed_columns_required(selected_factors: Iterable[Any], prefix: str) -> list[str]:
+    """Collect requested factor input columns with a provider prefix.
 
     Args:
         selected_factors: Factor metadata/spec objects.
+        prefix: Required column prefix, such as ``fund:`` or ``val:``.
 
     Returns:
-        Stable, de-duplicated ``fund:*`` column names.
+        Stable, de-duplicated column names.
     """
     seen: set[str] = set()
     out: list[str] = []
     for spec in selected_factors:
         for column in _columns_required_from_factor_spec(spec):
-            if not column.startswith(_FUND_PREFIX) or column in seen:
-                continue
-            seen.add(column)
-            out.append(column)
-    return out
-
-
-def _val_columns_required(selected_factors: Iterable[Any]) -> list[str]:
-    """Collect requested ``val:*`` panel columns from selected factors.
-
-    Args:
-        selected_factors: Factor metadata/spec objects.
-
-    Returns:
-        Stable, de-duplicated ``val:*`` column names.
-    """
-    seen: set[str] = set()
-    out: list[str] = []
-    for spec in selected_factors:
-        for column in _columns_required_from_factor_spec(spec):
-            if not column.startswith(_VAL_PREFIX) or column in seen:
+            if not column.startswith(prefix) or column in seen:
                 continue
             seen.add(column)
             out.append(column)
@@ -1538,8 +1681,8 @@ def _maybe_inject_fundamentals_for_factor_panel(
 ) -> dict[str, pd.DataFrame]:
     """Inject ``fund:*``/``val:*`` factor dependencies when selected factors request them."""
     selected_factors = _selected_factor_specs(config)
-    fund_columns = _fund_columns_required(selected_factors)
-    val_columns = _val_columns_required(selected_factors)
+    fund_columns = _prefixed_columns_required(selected_factors, _FUND_PREFIX)
+    val_columns = _prefixed_columns_required(selected_factors, _VAL_PREFIX)
     if not fund_columns and not val_columns:
         return data_map
 
@@ -1719,12 +1862,13 @@ def _unused_engine_config_warning(config: dict, engine: Any) -> str | None:
     )
 
 
-def main(run_dir: Path) -> None:
+def main(run_dir: Path, progress_token: str | None = None) -> None:
     """Load config, fetch data, run the selected backtest engine.
 
     With ``source="auto"``, routes each code through the appropriate loader.
 
     Args:
+        progress_token: Optional invocation identifier for a temporary progress file.
         run_dir: Run directory containing ``config.json`` and ``code/signal_engine.py``.
             The path is validated against the allowed run roots
             (``VIBE_TRADING_ALLOWED_RUN_ROOTS`` plus the defaults) before any
@@ -1782,6 +1926,7 @@ def main(run_dir: Path) -> None:
     config = raw_config
     if keys_warning := _unrecognized_config_warning(config):
         config["_run_card_unrecognized_config_warning"] = keys_warning
+
     # Load signal engine
     signal_path = run_dir / "code" / "signal_engine.py"
     if not signal_path.exists():
@@ -1797,12 +1942,12 @@ def main(run_dir: Path) -> None:
             isolated = Path(folder) / "code" / "signal_engine.py"
             isolated.parent.mkdir()
             isolated.write_bytes(signal_path.read_bytes())
-            _run_signal_module(config, run_dir, roots, isolated)
+            _run_signal_module(config, run_dir, roots, isolated, progress_token)
     else:
-        _run_signal_module(config, run_dir, roots, signal_path)
+        _run_signal_module(config, run_dir, roots, signal_path, progress_token)
 
 
-def _run_signal_module(config, run_dir, roots, signal_path):
+def _run_signal_module(config, run_dir, roots, signal_path, progress_token=None):
     try:
         if "cash_execution" in config and "alpha_portfolio" not in config:
             from backtest.paper_replay import prepare_python_cash
@@ -1851,11 +1996,15 @@ def _run_signal_module(config, run_dir, roots, signal_path):
             require_all_symbols="cash_execution" in config,
         )
 
-    _run_with_signal(config, run_dir, roots, make_signal)
+    codes = config.get("codes", [])
+    with progress.reporting(run_dir, progress_token, codes) as writer:
+        if writer:
+            writer.write("fetch", symbol="", current=0, total=len(codes))
+        _run_with_signal(config, run_dir, roots, make_signal, writer=writer)
 
 
 def _run_with_signal(
-    config: dict, run_dir: Path, roots: FileRoots, make_signal: Callable[[], Any],
+    config: dict, run_dir: Path, roots: FileRoots, make_signal: Callable[[], Any], writer: progress.Writer | None = None,
 ) -> dict:
     """Run the canonical data, annualisation, and market-engine path."""
     fetch_result = fetch_data_map(config, roots=roots)
@@ -1875,24 +2024,14 @@ def _run_with_signal(
         data_map = _maybe_inject_fundamentals_for_factor_panel(data_map, config)
     signal_engine = make_signal()
 
-    # Annualization bars
-    # Cross-market: use calendar-day annualization (bars_per_year=None)
-    market_types = {_detect_market(c) for c in codes}
-    if len(market_types) > 1:
-        bars_per_year = None
-    else:
-        annualisation_warnings: list[str] = []
-        bars_per_year = _annualisation_bars(
-            interval, source, data_map, codes, warnings=annualisation_warnings
-        )
-        if annualisation_warnings:
-            config["_run_card_annualisation_warning"] = annualisation_warnings[0]
-    config["_run_card_bars_per_year"] = bars_per_year
-    from backtest.metrics import _market_bars_per_year
+    from backtest.metrics import _bars_for_instruments
 
-    config["_run_card_trading_days"] = (
-        _market_bars_per_year("1D", next(iter(market_types))) if len(market_types) == 1 else 365
-    )
+    annualisation_warnings: list[str] = []
+    bars_per_year = _annualisation_bars(interval, data_map, codes, warnings=annualisation_warnings)
+    if annualisation_warnings:
+        config["_run_card_annualisation_warning"] = annualisation_warnings[0]
+    config["_run_card_bars_per_year"] = bars_per_year
+    config["_run_card_trading_days"] = _bars_for_instruments("1D", codes) or 365
 
     # Every source has already been fetched, sanitized, and enriched above.
     # Reuse that exact snapshot so provider costs and run-card provenance stay
@@ -1911,8 +2050,11 @@ def _run_with_signal(
 
     if config.get("engine", "daily") == "options":
         from backtest.engines.options_portfolio import run_options_backtest
+        if writer:
+            writer.write("simulate", engine_market="options")
         return run_options_backtest(config, loader, signal_engine, run_dir, bars_per_year=bars_per_year)
-    market_engine = _create_market_engine(source, config, codes)
+    market_engine = _create_market_engine(config, codes)
+    progress.simulating(market_engine)
     return market_engine.run_backtest(config, loader, signal_engine, run_dir, bars_per_year=bars_per_year)
 
 
@@ -1980,12 +2122,11 @@ def _observed_spacing(data_map: dict, codes: List[str]) -> float | None:
 
 def _annualisation_bars(
     interval: str,
-    source: str,
     data_map: dict,
     codes: List[str],
     warnings: list[str] | None = None,
-) -> int:
-    """Bars per year for a single-market run, checked against the served bars.
+) -> int | None:
+    """Check single-market bar spacing or use elapsed time for mixed markets.
 
     ``interval`` is what the caller asked for, not a fact about what arrived. A
     loader may legitimately serve coarser bars than requested -- the local
@@ -2013,7 +2154,6 @@ def _annualisation_bars(
 
     Args:
         interval: Bar size the caller declared.
-        source: Original loader label, retained for callers.
         data_map: Fetched ``code -> frame`` map.
         codes: The instrument codes.
         warnings: When given, a mismatch report is appended here as well as
@@ -2022,18 +2162,19 @@ def _annualisation_bars(
     Returns:
         Bars per year for the declared interval; for the interval the served
         spacing matches when the two disagree; or the calendar count of a
-        spacing wider than every supported interval.
+        spacing wider than every supported interval. Mixed markets return None.
     """
-    from backtest.metrics import _normalize_interval, _market_bars_per_year
+    from backtest.metrics import _bars_for_instruments, _normalize_interval
 
-    market = _detect_market(codes[0])
+    declared = _bars_for_instruments(interval, codes)
+    if declared is None:
+        return None
 
     def _report(message: str) -> None:
         logger.warning("%s", message)
         if warnings is not None:
             warnings.append(message)
 
-    declared = _market_bars_per_year(interval, market)
     declared_spacing = _INTERVAL_SECONDS.get(_normalize_interval(interval))
     observed = _observed_spacing(data_map, codes)
     if declared_spacing is None or observed is None:
@@ -2068,7 +2209,7 @@ def _annualisation_bars(
         )
         return declared
 
-    resolved = _market_bars_per_year(matched, market)
+    resolved = _bars_for_instruments(matched, codes)
     _report(
         f"interval={interval} declares bars spaced {declared_spacing:.0f}s but the served "
         f"data is spaced {observed:.0f}s; annualising as {matched} ({resolved} bars/year) "
@@ -2078,9 +2219,9 @@ def _annualisation_bars(
     return resolved
 
 
-def _create_market_engine(source: str, config: dict, codes: List[str]):
+def _create_market_engine(config: dict, codes: List[str]):
     """Select real market rules and surface engine-specific unused settings."""
-    engine = _select_market_engine(source, config, codes)
+    engine = _select_market_engine(config, codes)
     warning = _unused_engine_config_warning(config, engine)
     if warning:
         previous = config.get("_run_card_unrecognized_config_warning")
@@ -2090,8 +2231,8 @@ def _create_market_engine(source: str, config: dict, codes: List[str]):
     return engine
 
 
-def _select_market_engine(source: str, config: dict, codes: List[str]):
-    """Select rules by instrument. The source argument is retained for callers."""
+def _select_market_engine(config: dict, codes: List[str]):
+    """Select execution rules by instrument."""
     from backtest.engines.composite import CompositeEngine, _build_rule_engines, _rule_key
 
     if not codes:
@@ -2139,6 +2280,7 @@ def _fetch_auto(codes: List[str], config: dict, interval: str = "1D") -> dict:
             local_loader.fetch(stripped, start_date, end_date, interval=fetch_interval),
             interval,
         )
+        progress.fetched(local_result)
         missing_local = [code for code in local_codes if strip_local_prefix(code) not in local_result]
         if missing_local:
             raise NoAvailableSourceError(
@@ -2157,6 +2299,9 @@ def _fetch_auto(codes: List[str], config: dict, interval: str = "1D") -> dict:
     for market, market_codes in market_groups.items():
         loader = resolve_loader(market)
         src_name = getattr(loader, "name", "unknown")
+        chain = FALLBACK_CHAINS.get(market, [])
+        if chain:
+            progress.switching(market_codes, chain[0], src_name)
         normalized_codes = _normalize_codes(market_codes, src_name)
         fields = config.get("extra_fields") if src_name == "tushare" else None
         result = loader.fetch(
@@ -2168,6 +2313,7 @@ def _fetch_auto(codes: List[str], config: dict, interval: str = "1D") -> dict:
         )
         restored = _restore_original_codes(result, market_codes, normalized_codes)
         market_result = _prepare_data_map(restored, interval)
+        progress.fetched(market_result)
         if market_result:
             served_by.add(src_name)
             for code in market_result:
@@ -2185,12 +2331,14 @@ def _fetch_auto(codes: List[str], config: dict, interval: str = "1D") -> dict:
             if not fb_loader.is_available():
                 continue
             fb_codes = _normalize_codes(missing, fb_name)
+            progress.switching(missing, src_name, fb_name)
             fallback_result = fb_loader.fetch(
                 fb_codes, start_date, end_date, interval=fetch_interval
             )
             restored = _restore_original_codes(fallback_result, missing, fb_codes)
             mapped = _prepare_data_map(restored, interval)
             if mapped:
+                progress.fetched(mapped)
                 market_result.update(mapped)
                 missing = [code for code in missing if code not in mapped]
                 fb_served_by = str(getattr(fb_loader, "name", fb_name) or fb_name)
@@ -2241,6 +2389,7 @@ def fetch_data_map(config: dict, *, roots: FileRoots) -> DataFetchResult:
 
         manifest_path = config["frozen_data_manifest"]
         frames, manifest = load_frozen_frames(manifest_path, config, roots=roots)
+        progress.fetched(frames)
         reference = load_frozen_benchmark(manifest_path, manifest, config)
         return DataFetchResult(
             frames, list(frames), config.get("source", "auto"),
@@ -2296,6 +2445,7 @@ def _fetch_source_data_map(config: dict) -> DataFetchResult:
         # ``pykrx`` while Yahoo supplied the data is a provenance lie.
         served_by = str(getattr(loader, "name", source) or source)
         if served_by != source:
+            progress.switching(codes, source, served_by)
             logger.warning(
                 "source=%s is unavailable; %s served this request",
                 source,
@@ -2320,6 +2470,7 @@ def _fetch_source_data_map(config: dict) -> DataFetchResult:
                 served_by,
                 frame_caliber(data_map[code], served_by, _detect_market(code), code),
             )
+        progress.fetched(data_map)
         used_sources = [served_by] if data_map else []
         missing = [code for code in codes if code not in data_map]
         # With the prefix stripped, a network chain could serve the bare symbol
@@ -2361,6 +2512,7 @@ def _fetch_source_data_map(config: dict) -> DataFetchResult:
                     if not fallback_loader.is_available():
                         continue
                     fallback_codes = _normalize_codes(market_missing, fallback_source)
+                    progress.switching(market_missing, served_by, fallback_source)
                     fallback_result = fallback_loader.fetch(
                         fallback_codes,
                         config.get("start_date", ""),
@@ -2372,6 +2524,7 @@ def _fetch_source_data_map(config: dict) -> DataFetchResult:
                     )
                     mapped = _prepare_data_map(restored, requested_interval)
                     if mapped:
+                        progress.fetched(mapped)
                         data_map.update(mapped)
                         market_missing = [code for code in market_missing if code not in mapped]
                         fb_served_by = str(
@@ -2515,4 +2668,4 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python -m backtest.runner <run_dir>")
         sys.exit(1)
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), sys.argv[2] if len(sys.argv) == 3 else None)

@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 import api_server
 from src.api import system_routes
+from src.config.accessor import reset_env_config
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -31,7 +32,8 @@ from src.api import system_routes
 def local_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Loopback client with no API key configured (dev-mode: auth passes)."""
     monkeypatch.delenv("API_AUTH_KEY", raising=False)
-    monkeypatch.setattr(api_server, "_API_KEY", "")
+    monkeypatch.delenv("VIBE_TRADING_API_KEY", raising=False)
+    reset_env_config()
     return TestClient(api_server.app, client=("127.0.0.1", 50000))
 
 
@@ -85,7 +87,6 @@ def test_ready_returns_503_when_provider_not_ready(
 
 def test_readiness_helper_real_missing_credential(monkeypatch: pytest.MonkeyPatch):
     """The un-mocked helper flags a configured provider with no credential."""
-    from src.config.accessor import reset_env_config
     from src.providers import settings
 
     # Neutralize the .env reload inside _sync_provider_env so the test fully
@@ -103,7 +104,6 @@ def test_readiness_helper_real_missing_credential(monkeypatch: pytest.MonkeyPatc
 
 def test_readiness_helper_real_ready(monkeypatch: pytest.MonkeyPatch):
     """The un-mocked helper reports ready when provider+model+key are present."""
-    from src.config.accessor import reset_env_config
 
     monkeypatch.setenv("LANGCHAIN_PROVIDER", "openai")
     monkeypatch.setenv("LANGCHAIN_MODEL_NAME", "gpt-4o-mini")
@@ -116,7 +116,6 @@ def test_readiness_helper_real_ready(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_readiness_helper_missing_provider(monkeypatch: pytest.MonkeyPatch):
-    from src.config.accessor import reset_env_config
 
     monkeypatch.setenv("LANGCHAIN_PROVIDER", "")
     monkeypatch.setenv("LANGCHAIN_MODEL_NAME", "")
@@ -135,7 +134,8 @@ def test_readiness_helper_missing_provider(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.parametrize("endpoint", ["/correlation/analysis", "/api/system/update"])
 def test_system_routes_require_auth_for_remote_client(monkeypatch: pytest.MonkeyPatch, endpoint):
     """A non-loopback caller with a configured key but no token is rejected."""
-    monkeypatch.setattr(api_server, "_API_KEY", "server-secret")
+    monkeypatch.setenv("API_AUTH_KEY", "server-secret")
+    reset_env_config()
     remote = TestClient(api_server.app, client=("203.0.113.9", 51000))
     resp = remote.get(endpoint, params={"codes": "AAPL,SPY"})
     assert resp.status_code == 401
@@ -233,7 +233,8 @@ def test_slow_analysis_does_not_block_other_api_requests(
 
     monkeypatch.setattr(importlib.import_module(module_name), function_name, compute)
     monkeypatch.delenv("API_AUTH_KEY", raising=False)
-    monkeypatch.setattr(api_server, "_API_KEY", "")
+    monkeypatch.delenv("VIBE_TRADING_API_KEY", raising=False)
+    reset_env_config()
     transport = httpx.ASGITransport(app=api_server.app, client=("127.0.0.1", 50000))
     async def probe():
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
@@ -290,6 +291,47 @@ def test_update_rejects_malformed_upstream_payload(local_client, monkeypatch, pa
     assert result.json() == {"detail": "Could not check for updates. Try again later."}
 
 
+def test_readiness_reports_environment_override_and_applied_save(local_client, monkeypatch, tmp_path):
+    """Readiness follows the process now and the saved provider on the next request."""
+    from src.config.accessor import reset_env_config
+    from src.providers import settings
+
+    path = tmp_path / ".env"
+    path.write_text("LANGCHAIN_PROVIDER=openrouter\nLANGCHAIN_MODEL_NAME=deepseek/deepseek-v3.2\n")
+    monkeypatch.setattr(api_server, "ENV_PATH", path)
+    monkeypatch.setattr(settings, "_ensure_dotenv", lambda: None)
+    monkeypatch.setenv("LANGCHAIN_PROVIDER", "moonshot")
+    monkeypatch.setenv("LANGCHAIN_MODEL_NAME", "kimi-k2.6")
+    for key in ("MOONSHOT_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL",
+                "LANGCHAIN_TEMPERATURE", "MAX_RETRIES", "TIMEOUT_SECONDS"):
+        monkeypatch.setenv(key, "")
+    try:
+        path_readiness = "/api/system/llm-readiness"
+        runtime = local_client.get(path_readiness).json()
+        assert (runtime["provider"], runtime["model"]) == ("moonshot", "kimi-k2.6")
+        assert (runtime["ready"], runtime["source"], runtime["reason"]) == (
+            False, "process_environment", "missing_key",
+        )
+        assert runtime["failure"]["kind"] == "llm_not_configured"
+        explicit = local_client.get(path_readiness, params={"provider": "moonshot", "model": ""}).json()
+        assert (explicit["source"], explicit["reason"]) == ("session", "missing_model")
+
+        saved = local_client.get("/settings/llm").json()
+        assert (saved["provider"], saved["model_name"]) == ("moonshot", "kimi-k2.6")
+        update = local_client.put("/settings/llm", json={
+            "provider": "openrouter", "model_name": "deepseek/deepseek-v3.2", "api_key": "fixture-key",
+        })
+        assert update.status_code == 200
+        applied = local_client.get(path_readiness)
+        assert applied.json() == {
+            "provider": "openrouter", "model": "deepseek/deepseek-v3.2", "source": "saved_settings",
+            "ready": True, "reason": None, "failure": None,
+        }
+        assert "fixture-key" not in applied.text
+    finally:
+        reset_env_config()
+
+
 def test_host_alias_is_resolved_at_call_time(monkeypatch):
     import sys
     from types import SimpleNamespace
@@ -304,3 +346,18 @@ def test_host_alias_is_resolved_at_call_time(monkeypatch):
     assert observed == [("run_1", "run")]
     _compat.set_host_attr("setting", 3)
     assert _compat.host_attr("setting", None) == alias.setting == 3
+
+
+def test_readiness_uses_only_the_selected_connection(local_client, monkeypatch):
+    from src.providers import settings
+
+    monkeypatch.setattr(settings, "_ensure_dotenv", lambda: None)
+    monkeypatch.setenv("LANGCHAIN_PROVIDER", "deepseek")
+    monkeypatch.setenv("LANGCHAIN_MODEL_NAME", "deepseek-v4-pro")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-unrelated")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://relay.invalid/v1")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    missing = local_client.get("/ready")
+    assert missing.status_code == 503 and "credential" in missing.json()["detail"]
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "synthetic-dedicated")
+    assert local_client.get("/ready").status_code == 200

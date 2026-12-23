@@ -64,16 +64,6 @@ def _read_prompt_source(
         return None, "Prompt input cancelled."
 
 
-def _ensure_cli_env() -> None:
-    """Load dotenv values before a CLI path reads configuration."""
-    try:
-        from src.providers.settings import _ensure_dotenv
-
-        _ensure_dotenv()
-    except Exception:
-        pass
-
-
 def _format_tool_call_args(tool: str, args: common.Dict[str, str]) -> str:
     """Smart-format tool argument summary."""
     if tool == "load_skill":
@@ -404,6 +394,12 @@ def _run_agent(
         llm = chat_llm_for_stored_session(common.SESSIONS_DIR, session_id, policy=policy)
     except ModelSelectionError as exc:
         return unavailable_selection_result(exc)
+    except Exception:
+        # SDK setup can fail before a turn exists. Never echo an SDK request body.
+        return {
+            "status": "failed", "error_code": "model_setup_failed", "content": "",
+            "reason": "Model setup failed. Check the selected model and provider configuration.",
+        }
 
     registry = build_registry(
         policy=policy,
@@ -567,10 +563,51 @@ def _build_benchmark_table(m: dict) -> common.Optional[common.Table]:
     return table
 
 
+def failure_line(result: dict) -> str:
+    """Format a safe cause and recovery hint.
+
+    Args:
+        result: Failed run result.
+
+    Returns:
+        One line without the provider response body.
+    """
+    from src.product.failure_notice import describe_failure
+
+    if result.get("error_code") == "model_setup_failed":
+        return "Model setup failed. Check the model and credentials in Settings."
+    notice = describe_failure(result.get("reason"), result.get("error_code"))
+    causes = {
+        "llm_not_configured": "Model is not configured",
+        "llm_auth": "Model authentication failed",
+        "llm_billing": "Model credit or quota exhausted",
+        "llm_rate_limit": "Model rate limit reached",
+        "llm_context_overflow": "Conversation exceeds the model context limit",
+        "llm_unavailable": "Model is temporarily unavailable",
+        "llm_bad_request": "Model rejected the request",
+        "cancelled": "Run cancelled",
+        "internal": "Run could not finish",
+    }
+    if notice.kind in {"internal", "cancelled"}:
+        return causes[notice.kind]
+    action = "Retry" if notice.retryable else "Check the model and credentials in Settings"
+    return f"{causes[notice.kind]}. {action}."
+
+
 def _print_result(result: dict, elapsed: float, *, no_rich: bool = False) -> None:
     """Print execution result panel."""
     status = result.get("status", "unknown")
     style = inspection._status_style(status)
+    content = (result.get("content") or "").strip()
+    if status == "failed":
+        line = failure_line(result)
+        if result.get("run_id"):
+            line += f"\n/show {result['run_id']}"
+        if no_rich:
+            print(line)
+        else:
+            common.console.print(line, markup=False)
+        return
     run_dir = result.get("run_dir")
     m = inspection._read_metrics(common.Path(run_dir) / "artifacts" / "metrics.csv") if run_dir else {}
 
@@ -595,7 +632,6 @@ def _print_result(result: dict, elapsed: float, *, no_rich: bool = False) -> Non
         ) if key in m]
         if metric_parts:
             print(f"Metrics: {', '.join(metric_parts)}")
-        content = result.get("content", "").strip()
         if content:
             print(f"\n{content}")
         return
@@ -616,7 +652,8 @@ def _print_result(result: dict, elapsed: float, *, no_rich: bool = False) -> Non
         summary.add_row("Run dir", f"[dim]{run_dir}[/dim]")
 
     if result.get("reason"):
-        summary.add_row("Reason", f"[red]{result['reason']}[/red]")
+        from rich.text import Text
+        summary.add_row("Reason", Text(str(result["reason"]), style="red"))
 
     panels = [common.Panel(summary, border_style=style, title="Summary", padding=(0, 1))]
 
@@ -666,7 +703,6 @@ def _print_result(result: dict, elapsed: float, *, no_rich: bool = False) -> Non
         ))
     # End benchmark comparison panel.
 
-    content = result.get("content", "").strip()
     if content:
         common.console.print(f"\n{content}")
 
@@ -676,7 +712,6 @@ def _execute_prompt(
     max_iter: int,
     *,
     session_id: str,
-    start: float,
     json_mode: bool,
     no_rich: bool,
     run_id: str | None = None,
@@ -701,7 +736,7 @@ def _execute_prompt(
                 result = _run_agent(
                     prompt, max_iter=max_iter, dashboard=dashboard, session_id=session_id, **run_options
                 )
-                dashboard.finish(result, common.time.perf_counter() - start)
+                dashboard.finish(result)
     except KeyboardInterrupt:
         if json_mode:
             _print_json_result({
@@ -748,7 +783,7 @@ def cmd_run(prompt: str, max_iter: int, *, json_mode: bool = False, no_rich: boo
     if failed is not None:
         return failed
     result = _execute_prompt(
-        prompt, max_iter, session_id=session_id, start=start, json_mode=json_mode, no_rich=no_rich,
+        prompt, max_iter, session_id=session_id, json_mode=json_mode, no_rich=no_rich,
     )
     if result is None:
         return common.EXIT_RUN_FAILED
@@ -825,7 +860,7 @@ def cmd_continue(
             common.console.print(f"[dim]Continue {run_id}:[/dim] {prompt[:120]}\n")
     start = common.time.perf_counter()
     result = _execute_prompt(
-        prompt, max_iter, session_id=session_id, start=start, json_mode=json_mode,
+        prompt, max_iter, session_id=session_id, json_mode=json_mode,
         no_rich=no_rich, run_id=run_id, run_dir=str(trace_dir),
     )
     if result is None:

@@ -1,6 +1,6 @@
 [project]
 name = "vibe-trading-ai"
-version = "0.1.20"
+version = "0.1.21"
 description = "Natural-language finance research AI agent with backtesting"
 requires-python = ">=3.11,<3.15"
 license = "MIT"
@@ -159,7 +159,7 @@ okx = [
     "python-okx==0.4.5",
 ]
 ibkr = [
-    "ib_async>=2.0",
+    "ib_async>=2.1",
 ]
 longbridge = [
     "longbridge>=0.2.5",

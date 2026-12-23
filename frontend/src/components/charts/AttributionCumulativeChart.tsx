@@ -1,8 +1,9 @@
+import { formatBarTime, useBarTimeMode } from "@/lib/barTime";
 import { attributionAxes } from "./attributionAxes";
 import { useRef } from "react";
 import i18n from "@/i18n";
 import type { AttributionCumulativePoint } from "@/lib/api";
-import { getChartTheme } from "@/lib/chart-theme";
+import { crosshairTooltip, getChartTheme } from "@/lib/chart-theme";
 import { getPnlColors } from "@/lib/pnl-colors";
 import { useChartLifecycle } from "@/hooks/useChartLifecycle";
 import { escapeHtml } from "@/lib/escapeHtml";
@@ -15,6 +16,7 @@ interface Props {
 export function AttributionCumulativeChart({ data, height = 300 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
+  const timeMode = useBarTimeMode();
   useChartLifecycle(ref, () => {
     const t = getChartTheme();
     const pnl = getPnlColors();
@@ -27,24 +29,20 @@ export function AttributionCumulativeChart({ data, height = 300 }: Props) {
     return {
       backgroundColor: "transparent",
       tooltip: {
-        trigger: "axis",
-        axisPointer: { type: "cross" },
-        backgroundColor: t.tooltipBg,
-        borderColor: t.tooltipBorder,
-        textStyle: { color: t.tooltipText, fontSize: 11 },
+        ...crosshairTooltip(t),
         formatter: (raw: unknown) => {
           const params = raw as Array<{ dataIndex?: number }>;
           if (!Array.isArray(params) || !params.length) return "";
           const point = data[params[0].dataIndex ?? 0];
           if (!point) return "";
           const pct = (v: number) => `${v > 0 ? "+" : ""}${(v * 100).toFixed(2)}%`;
-          return `<b>${escapeHtml(point.date)}</b>`
+          return `<b>${escapeHtml(formatBarTime(point.date, timeMode))}</b>`
             + `<br/>${portfolioLabel}: <b>${pct(point.portfolio)}</b>`
             + `<br/>${benchmarkLabel}: <b>${pct(point.benchmark)}</b>`
             + `<br/>${activeLabel}: <b>${pct(point.active)}</b>`;
         },
       },
-      ...attributionAxes(t, dates, [portfolioLabel, benchmarkLabel, activeLabel]),
+      ...attributionAxes(t, dates, timeMode, [portfolioLabel, benchmarkLabel, activeLabel]),
       yAxis: {
         type: "value",
         splitLine: { lineStyle: { color: t.gridColor } },
@@ -82,7 +80,7 @@ export function AttributionCumulativeChart({ data, height = 300 }: Props) {
         },
       ],
     };
-  }, [data]);
+  }, [data, timeMode]);
 
   if (data.length === 0) {
     return <div className="text-muted-foreground text-sm p-4">{i18n.t("runDetail.attrNoFactor")}</div>;
