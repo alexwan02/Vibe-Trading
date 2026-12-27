@@ -1,3 +1,5 @@
+import { Raw } from "@/components/projects/ResearchResults";
+import { deskPage } from "@/components/desk/ui";
 import { downloadBlob } from "@/lib/download";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
@@ -38,6 +40,7 @@ export function ResearchLab() {
   const [slippage, setSlippage] = useState("0, 5");
   const [trainBars, setTrainBars] = useState(60);
   const [testBars, setTestBars] = useState(20);
+  const [audit, setAudit] = useState(false);
   const [holdoutBars, setHoldoutBars] = useState(20);
   const [folds, setFolds] = useState(3);
   const [objective, setObjective] = useState("sharpe");
@@ -55,6 +58,7 @@ export function ResearchLab() {
 
   useEffect(() => {
     let active = true;
+    const initial = generation.current;
     api.getResearchLabCatalog().then((data) => {
       if (!active) return;
       setCatalog(data);
@@ -65,11 +69,11 @@ export function ResearchLab() {
         (run.id === requested && (expected === null || expected === run.source_card_sha256))));
       setSource(match?.id ?? "");
       if (requested !== null && !match) setError(t("projects.changedEvidence"));
-      setCaseId(data.cases[0]?.id ?? "");
+      setCaseId(data.cases.length === 1 ? data.cases[0].id : "");
       const saved = query.get("job");
       const pin = query.get("report_sha256");
-      if (saved) api.getResearchLabJob(saved).then((value) => {
-        if (!active) return;
+      if (saved && generation.current === initial) api.getResearchLabJob(saved).then((value) => {
+        if (!active || generation.current !== initial) return;
         if (pin !== null && (value.status !== "completed" || value.report_sha256 !== pin)) {
           setError(t("projects.changedEvidence"));
           return;
@@ -83,8 +87,8 @@ export function ResearchLab() {
           setSource("");
           if (!value.source_check) setError(t("projects.changedEvidence"));
         }
-      }).catch((err: Error) => { if (active) setError(err.message); });
-    }).catch((err: Error) => { if (active) setError(err.message); });
+      }).catch(() => { if (active && generation.current === initial) setError(t("connection.requestFailed")); });
+    }).catch(() => { if (active) setError(t("connection.requestFailed")); });
     return () => { active = false; generation.current += 1; };
   }, []);
 
@@ -137,11 +141,23 @@ export function ResearchLab() {
   useEffect(() => {
     if (!job || !["pending", "running"].includes(job.status)) return;
     let active = true;
-    const timer = window.setInterval(() => {
-      api.getResearchLabJob(job.id).then((next) => { if (active) { setJob(next); setError(null); } })
-        .catch((err: Error) => { if (active) setError(err.message); });
-    }, 1000);
-    return () => { active = false; clearInterval(timer); };
+    const id = job.id;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const next = await api.getResearchLabJob(id);
+        if (!active) return;
+        setJob(next);
+        setError(null);
+        if (next.status !== "running" && next.status !== "pending") return;
+      } catch {
+        if (!active) return;
+        setError(t("connection.requestFailed"));
+      }
+      timer = window.setTimeout(poll, document.hidden ? 10000 : 1000);
+    };
+    timer = window.setTimeout(poll, 1000);
+    return () => { active = false; clearTimeout(timer); };
   }, [job?.id, job?.status]);
 
   async function submit(event: FormEvent) {
@@ -176,7 +192,7 @@ export function ResearchLab() {
           if (grid.length > 12) throw new Error(t("researchLab.tooManyCandidates"));
         }
         request = { run_dir: source, candidates: grid.map((parameters, i) => ({ name: `candidate-${i + 1}`, parameters })),
-          train_bars: trainBars, test_bars: testBars, holdout_bars: holdoutBars, max_folds: folds, objective, training };
+          ...(audit ? { history_audit: true } : {}), train_bars: trainBars, test_bars: testBars, holdout_bars: holdoutBars, max_folds: folds, objective, training };
       } else if (action === "execution") {
         request = JSON.parse(tape, (key, value) => {
           if (["expiration", "at", "decided_at", "cancel_at", "sent_at", "arrived_at", "cancelled_at"].includes(key) && typeof value === "number") {
@@ -245,7 +261,7 @@ export function ResearchLab() {
     }
   }
 
-  return <div className="mx-auto max-w-7xl space-y-6 p-6 lg:p-8">
+  return <div className={deskPage}>
     <header className="border-b pb-6"><h1 className="flex items-center gap-3 text-2xl font-semibold"><FlaskConical className="h-6 w-6 text-primary" />{t("researchLab.title")}</h1><p className="mt-2 max-w-3xl text-sm text-muted-foreground">{t("researchLab.subtitle")}</p></header>
     <div role="tablist" aria-label={t("researchLab.title")} className="flex flex-wrap gap-2">{(["cost_sensitivity", "walk_forward", "execution", "factor_audit", "replay"] as const).map((name) =>
       <button key={name} role="tab" aria-selected={action === name} disabled={busy} onClick={() => { generation.current += 1; setAction(name); history.replaceState(null, "", location.pathname); if ((name === "replay" && !sourceRun?.has_trace) || (name !== "replay" && !sourceRun?.has_prices)) setSource(catalog.runs.find((run) => name === "replay" ? run.has_trace : run.has_prices)?.id ?? ""); setJob(null); setError(null); }} className={`rounded-full border px-4 py-2 text-sm ${action === name ? "border-primary/40 bg-primary/10 text-primary" : "text-muted-foreground"}`}>{t(`researchLab.${name}`)}</button>)}</div>
@@ -293,7 +309,7 @@ export function ResearchLab() {
                 }}>{t("alphaRun.preparePaper")}</button>}
             </>}
           </details>}<p className="text-xs leading-relaxed text-muted-foreground">{t(sourceRun?.daily_cash ? "alphaRun.hint" : "researchLab.costHint")}</p></>}
-        {action === "walk_forward" && <><div className="grid gap-4 sm:grid-cols-4">{([["trainBars", trainBars, setTrainBars, 5], ["testBars", testBars, setTestBars, 2], ["holdoutBars", holdoutBars, setHoldoutBars, 0], ["folds", folds, setFolds, 1]] as const).map(([label, value, setter, min]) => <label key={label} className="text-sm">{t(`researchLab.${label}`)}<input type="number" required min={min} className={`${field} mt-1`} value={value} onChange={(event) => setter(Number(event.target.value))} /></label>)}</div><div className="grid gap-4 sm:grid-cols-2"><label className="text-sm">{t("researchLab.objective")}<select className={`${field} mt-1`} value={objective} onChange={(event) => setObjective(event.target.value)}><option value="sharpe">{t("researchLab.sharpeObjective")}</option><option value="total_return">{t("researchLab.returnObjective")}</option></select></label><label className="text-sm">{t("researchLab.training")}<select className={`${field} mt-1`} value={training} onChange={(event) => setTraining(event.target.value)}><option value="rolling">{t("researchLab.rolling")}</option><option value="expanding">{t("researchLab.expanding")}</option></select></label></div><div className="grid gap-4 sm:grid-cols-2">{Object.entries(params).map(([name, text]) => <label key={name} className="text-sm">{name} · {t("researchLab.parameterChoices")}<input className={`${field} mt-1`} required value={text} onChange={(event) => setParams((current) => ({ ...current, [name]: event.target.value }))} /></label>)}</div><p className="text-xs leading-relaxed text-muted-foreground">{t(sourceRun?.daily_cash ? "alphaRun.cashOos" : "researchLab.oosHint")} {Object.keys(params).length === 0 && t("researchLab.noParameters")}</p></>}
+        {action === "walk_forward" && <><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={audit} onChange={e=>setAudit(e.target.checked)}/>{t("casebook.audit")}</label><div className="grid gap-4 sm:grid-cols-4">{([["trainBars", trainBars, setTrainBars, 5], ["testBars", testBars, setTestBars, 2], ["holdoutBars", holdoutBars, setHoldoutBars, 0], ["folds", folds, setFolds, 1]] as const).map(([label, value, setter, min]) => <label key={label} className="text-sm">{t(`researchLab.${label}`)}<input type="number" required min={min} className={`${field} mt-1`} value={value} onChange={(event) => setter(Number(event.target.value))} /></label>)}</div><div className="grid gap-4 sm:grid-cols-2"><label className="text-sm">{t("researchLab.objective")}<select className={`${field} mt-1`} value={objective} onChange={(event) => setObjective(event.target.value)}><option value="sharpe">{t("researchLab.sharpeObjective")}</option><option value="total_return">{t("researchLab.returnObjective")}</option></select></label><label className="text-sm">{t("researchLab.training")}<select className={`${field} mt-1`} value={training} onChange={(event) => setTraining(event.target.value)}><option value="rolling">{t("researchLab.rolling")}</option><option value="expanding">{t("researchLab.expanding")}</option></select></label></div><div className="grid gap-4 sm:grid-cols-2">{Object.entries(params).map(([name, text]) => <label key={name} className="text-sm">{name} · {t("researchLab.parameterChoices")}<input className={`${field} mt-1`} required value={text} onChange={(event) => setParams((current) => ({ ...current, [name]: event.target.value }))} /></label>)}</div><p className="text-xs leading-relaxed text-muted-foreground">{t(sourceRun?.daily_cash ? "alphaRun.cashOos" : "researchLab.oosHint")} {Object.keys(params).length === 0 && t("researchLab.noParameters")}</p></>}
         {action === "execution" && <div className="block text-sm"><label htmlFor="execution-tape">{t("alphaRun.tape")}</label>
           <span className="mt-1 block text-xs text-muted-foreground">{t("alphaRun.advance")}</span>
           <input type="file" accept=".json,application/json" className="my-3 block max-w-full text-xs"
@@ -306,7 +322,16 @@ export function ResearchLab() {
             placeholder={'{"symbol":"XYZ","kind":"equity","tick":0.01,"initial_cash":10000,"fee_per_unit":0.01,"observations":[{"at":"1733153400000000000","decided_at":"1733153340000000000","target":20,"open":95,"prior_volume":3500}]}'} />}
         </div>}
         {action === "factor_audit" && <><label className="block text-sm">{t("researchLab.alphaIds")}<input className={`${field} mt-1`} value={alphaIds} onChange={(event) => setAlphaIds(event.target.value)} placeholder="gtja191_149, alpha101_001" /></label><p className="text-xs text-muted-foreground">{t("researchLab.auditHint")}</p></>}
-        {action === "replay" && <><label className="block text-sm">{t("researchLab.task")}<select className={`${field} mt-1`} value={caseId} onChange={(event) => setCaseId(event.target.value)}>{catalog.cases.map((entry) => <option key={entry.id} value={entry.id}>{entry.id}</option>)}</select></label><p className="rounded-lg bg-muted/40 p-3 text-sm leading-relaxed">{catalog.cases.find((entry) => entry.id === caseId)?.prompt}</p><p className="text-xs text-muted-foreground">{t("researchLab.replayHint")}</p></>}
+        {action === "replay" && <>
+          <label className="block text-sm">{t("researchLab.task")}
+            <select className={`${field} mt-1`} required={catalog.cases.length > 0} value={caseId} onChange={(event) => setCaseId(event.target.value)}>
+              <option value="">{t("compare.select")}</option>
+              {catalog.cases.map(entry => <option key={entry.id} value={entry.id}>{entry.id}</option>)}
+            </select>
+          </label>
+          {caseId && <p className="rounded-lg bg-muted/40 p-3 text-sm leading-relaxed">{catalog.cases.find(entry => entry.id === caseId)?.prompt}</p>}
+          <p className="text-xs text-muted-foreground">{t("researchLab.replayHint")}</p>
+        </>}
         <button type="submit" className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground" disabled={busy || (action !== "factor_audit" && action !== "execution" && !source)}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}{t(busy ? "researchLab.running" : "researchLab.start")}</button>
       </fieldset>
     </form>
@@ -463,7 +488,7 @@ function LabReport({ result, onAccounts }: { result: LabResult; onAccounts?: (sc
       </section>;
     })}</div>
   </div>;
-  if (result.kind === "cost_sensitivity") return <><div className="overflow-x-auto"><table className="w-full text-start text-sm"><thead><tr>{(["scenario", "feeLevels", "slippageLevels", "return", "drawdown", "sharpe"] as const).map((key) => <th key={key} className="border-b p-2 text-start font-medium">{t(`researchLab.${key}`)}</th>)}{result.rows.some(row => row.execution) && <><th>{t("alphaRun.filled")}</th><th>{t("alphaRun.fees")}</th><th>{t("alphaRun.slip")}</th></>}</tr></thead><tbody>{result.rows.map((row) => <tr key={row.name}><td className="p-2">{row.name}{row.replay && <p className={row.replay.identical ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
+  if (result.kind === "cost_sensitivity") return <><div className="overflow-x-auto"><table className="w-full text-start text-sm"><thead><tr>{(["scenario", "feeLevels", "slippageLevels", "return", "drawdown", "sharpe"] as const).map((key) => <th key={key} className="border-b p-2 text-start font-medium">{t(`researchLab.${key}`)}</th>)}{result.rows.some(row => row.execution) && <><th>{t("alphaRun.filled")}</th><th>{t("alphaRun.fees")}</th><th>{t("alphaRun.slip")}</th></>}</tr></thead><tbody>{result.rows.map((row) => <tr key={row.name}><td className="p-2">{row.name}{row.capacity && <Raw title={t("casebook.capacity")+" · "+row.capacity.status} value={row.capacity}/>} {row.replay && <p className={row.replay.identical ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
         {t(row.replay.identical ? "alphaRun.verified" : "alphaRun.mismatch")} {row.replay.changed.join(", ")}
       </p>}</td><td className="p-2">{row.fee_multiplier}×</td><td className="p-2">{row.extra_slippage_bps}</td><td className="p-2">{percent(row.total_return)}</td><td className="p-2">{percent(row.max_drawdown)}</td><td className="p-2">{number(row.sharpe)}</td>{row.execution && <><td>{percent(row.execution.fill_ratio)}</td><td>{number(row.execution.fees)}</td><td>{number(row.execution.slippage)}</td></>}</tr>)}</tbody></table></div>{result.rows.map(({ name, consolidated: c }, index) => c && <div key={name} className="mt-3 border-t pt-2 text-sm tabular-nums">
     <div className="flex flex-wrap items-center justify-between gap-2"><strong>{t(c.mode === "shared_cash" ? "alphaRun.pool" : "alphaRun.combine")} · {name}</strong>
@@ -473,7 +498,7 @@ function LabReport({ result, onAccounts }: { result: LabResult; onAccounts?: (sc
       : <p>{t("alphaRun.localPnl")} {number(c.local_pnl!)} {c.base} · {t("alphaRun.fxPnl")} {number(c.fx_pnl!)} {c.base}</p>}
     {c.mode === "shared_cash" && <SettlementDetails data={c} />}
   </div>)}<p className="text-xs text-muted-foreground">{t("researchLab.breakEvenHint")} {result.break_even_brackets.length ? result.break_even_brackets.map((row) => `${row.fee_multiplier_interval.join("–")}× / ${row.extra_slippage_bps} bp${row.initial_cash ? " / " + row.initial_cash : ""}`).join("; ") : t("researchLab.notBracketed")}</p></>;
-  if (result.kind === "walk_forward") return <><p className="text-lg font-semibold">{t("researchLab.oosReturn")}: {percent(result.oos_total_return)}</p>{result.holdout && <p>{t("researchLab.holdoutReturn")}: {percent(result.holdout.total_return)}</p>}<div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr>{(["folds", "selected", "testPeriod", "return", "drawdown"] as const).map((key) => <th key={key} className="border-b p-2 text-start">{t(`researchLab.${key}`)}</th>)}</tr></thead><tbody>{result.folds.map((fold) => <tr key={fold.fold}><td className="p-2">{fold.fold}</td><td className="p-2">{JSON.stringify(fold.parameters)}</td><td className="p-2">{fold.test_start.slice(0, 10)} – {fold.test_end.slice(0, 10)}</td><td className="p-2">{percent(fold.test.metrics.total_return)}</td><td className="p-2">{percent(fold.test.metrics.max_drawdown)}</td></tr>)}</tbody></table></div><p className="text-xs text-muted-foreground">{t(result.position_policy === "flat_at_each_fold_marked_at_close_without_liquidation" ? "alphaRun.cashOos" : "researchLab.oosHint")}</p></>;
+  if (result.kind === "walk_forward") return <>{result.history_audit && <Raw title={t("casebook.audit")} value={result.history_audit}/>}<p className="text-lg font-semibold">{t("researchLab.oosReturn")}: {percent(result.oos_total_return)}</p>{result.holdout && <p>{t("researchLab.holdoutReturn")}: {percent(result.holdout.total_return)}</p>}<div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr>{(["folds", "selected", "testPeriod", "return", "drawdown"] as const).map((key) => <th key={key} className="border-b p-2 text-start">{t(`researchLab.${key}`)}</th>)}</tr></thead><tbody>{result.folds.map((fold) => <tr key={fold.fold}><td className="p-2">{fold.fold}</td><td className="p-2">{JSON.stringify(fold.parameters)}</td><td className="p-2">{fold.test_start.slice(0, 10)} – {fold.test_end.slice(0, 10)}</td><td className="p-2">{percent(fold.test.metrics.total_return)}</td><td className="p-2">{percent(fold.test.metrics.max_drawdown)}</td></tr>)}</tbody></table></div><p className="text-xs text-muted-foreground">{t(result.position_policy === "flat_at_each_fold_marked_at_close_without_liquidation" ? "alphaRun.cashOos" : "researchLab.oosHint")}</p></>;
   if (result.kind === "factor_audit") return <><p>{t("researchLab.checked")}: {result.count} · {t("researchLab.findings")}: {result.finding_count}</p><div className="max-h-[36rem] overflow-auto"><table className="w-full text-sm"><thead><tr>{(["factor", "minimumBars", "policy", "status"] as const).map((key) => <th key={key} className="border-b p-2 text-start">{t(`researchLab.${key}`)}</th>)}</tr></thead><tbody>{result.rows.map((row) => <tr key={row.id}><td className="p-2"><Link className="text-primary underline" to={`/alpha-zoo/${row.id}`}>{row.id}</Link></td><td className="p-2">{row.minimum_bars}</td><td className="p-2">{t(`researchLab.policy_${row.policy}`)}</td><td className="p-2">{t(row.valid ? "researchLab.passed" : "researchLab.failed")}{row.findings?.length ? <p className="mt-1 max-w-md text-xs text-muted-foreground">{row.findings.join("; ")}</p> : null}</td></tr>)}</tbody></table></div><p className="text-xs text-muted-foreground">{t("researchLab.auditHint")}</p></>;
   return <><p className="font-semibold">{t(`researchLab.${result.evaluation_status}`)}</p><p>{t("researchLab.coverage")}: {percent(result.summary.evaluation_coverage)}</p>{result.reports.map((report) => <details key={report.case_id} className="rounded-lg border p-3"><summary className="cursor-pointer text-sm">{report.case_id}</summary><ul className="mt-3 space-y-2 text-xs">{report.verdicts.map((verdict, index) => <li key={index} className="border-t pt-2"><span className="font-medium">{verdict.status}</span> · {verdict.code}{verdict.detail && <p className="mt-1 text-muted-foreground">{verdict.detail}</p>}</li>)}</ul></details>)}</>;
 }

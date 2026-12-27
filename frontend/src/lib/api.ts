@@ -5,6 +5,7 @@ import { fetchWithTimeout, RequestTimeoutError, REQUEST_TIMEOUT_MS } from "@/lib
 import type {
   OptionsChainResponse,
   OptionsPayoffRequest,
+  TimeSurface,
   OptionsPayoffResponse,
   VolatilitySurfaceRequest,
   VolatilitySurfaceResponse,
@@ -115,6 +116,7 @@ export interface CorrelationRegimeResponse {
 }
 
 export interface PortfolioPosition {
+  listing_symbol?: string | null;
   contract_exposure_usd?: number | null;
   portfolio_id?: string;
   portfolio_name?: string;
@@ -521,6 +523,8 @@ export interface ProjectSummary extends ResearchProject {
   idea_count: number;
   note_count: number;
   run_count: number;
+  latest_run?: { run_id: string; codes?: string[] } &
+    Partial<Record<"total_return" | "annual_return" | "sharpe" | "max_drawdown", number>>;
 }
 
 export interface ProjectIdeaSummary {
@@ -533,6 +537,7 @@ export interface ProjectIdeaSummary {
 }
 
 export interface ProjectNoteSummary {
+  model?: string;
   note_id: string;
   subject: string;
   revision: number;
@@ -695,6 +700,7 @@ export interface IdeaDetail {
 }
 
 export interface NoteRevision {
+  schema?: string | null;
   review_links?: Array<PaperPerformance & {
     idea_id?: string;
     idea_title?: string;
@@ -860,6 +866,8 @@ export interface NoteExport {
 }
 
 export interface CreateIdeaRequest {
+  instruments?: string[];
+  invalidation?: string;
   kind: IdeaKind;
   title: string;
   thesis?: string;
@@ -922,8 +930,8 @@ export type LabResult =
   | { kind: "execution"; feed: string; engine: string; version: string; identical: boolean; differences: string[]; simulation_identical?: boolean;
       broker_check?: { status: "matched" | "partial" | "mismatch"; checked: string[]; unchecked: string[]; differences: Record<string, unknown> };
       batch: TapeJournal; incremental: TapeJournal }
-  | { kind: "cost_sensitivity"; rows: Array<LabMetrics & { name: string; fee_multiplier: number; extra_slippage_bps: number; initial_cash?: number; execution?: AlphaPortfolio["execution"]; replay?: { identical: boolean; changed: string[] }; consolidated?: FundingBreakdown & { start: string; end: string; total_return: number; mode?: string; local_pnl?: number; fx_pnl?: number; settled_cash?: number; unsettled?: number; fx_cost?: number; fills?: number } }>; break_even_brackets: Array<{ fee_multiplier_interval: number[]; extra_slippage_bps: number; initial_cash?: number }> }
-  | { kind: "walk_forward"; position_policy?: string; folds: LabFold[]; oos_total_return: number; holdout: (LabFold & { total_return: number }) | null }
+  | { kind: "cost_sensitivity"; rows: Array<LabMetrics & { name: string; fee_multiplier: number; extra_slippage_bps: number; initial_cash?: number; capacity?: {status:string;first?:unknown}; execution?: AlphaPortfolio["execution"]; replay?: { identical: boolean; changed: string[] }; consolidated?: FundingBreakdown & { start: string; end: string; total_return: number; mode?: string; local_pnl?: number; fx_pnl?: number; settled_cash?: number; unsettled?: number; fx_cost?: number; fills?: number } }>; break_even_brackets: Array<{ fee_multiplier_interval: number[]; extra_slippage_bps: number; initial_cash?: number }> }
+  | { kind: "walk_forward"; history_audit?: Record<string, unknown>; position_policy?: string; folds: LabFold[]; oos_total_return: number; holdout: (LabFold & { total_return: number }) | null }
   | { kind: "factor_audit"; count: number; finding_count: number; rows: Array<{ id: string; minimum_bars: number; policy: "full_window" | "recursive_seed" | "partial_window" | "conditional_sample"; valid: boolean; findings?: string[] }> }
   | { kind: "replay"; evaluation_status: "passed" | "failed" | "not_evaluable" | "invalid_artifact"; summary: { evaluation_coverage: number }; reports: Array<{ case_id: string; verdicts: Array<{ status: string; code: string; detail?: string }> }> };
 export interface LabJob {
@@ -990,6 +998,10 @@ export const api = {
   downloadResearchLabFoldSummary: (id: string, digest?: string): Promise<Blob> =>
     performRequest(`/api/research-lab/jobs/${encodeURIComponent(id)}/report?format=folds_csv${digest == null ? "" : "&report_sha256=" + encodeURIComponent(digest)}`, { headers: authHeaders() }, (response) => response.blob()),
   uploadFile,
+  transcribeVoice: (audio: ArrayBuffer, language: string, signal: AbortSignal) =>
+    performRequest<{ text: string }>('/api/market/transcribe?language=' + encodeURIComponent(language), {
+      method: "POST", headers: { ...authHeaders(), "Content-Type": "application/octet-stream" }, body: audio, signal,
+    }, res => res.json(), 60000),
   listProjects: (status: ProjectStatus | "all" = "active") =>
     request<{ projects: ProjectSummary[] }>(`/api/projects?status=${status}`),
   getProject: (projectId: string) => request<ProjectDetail>(`/api/projects/${encodeURIComponent(projectId)}`),
@@ -1103,7 +1115,7 @@ export const api = {
     }, METADATA_TIMEOUT_MS),
   listSessions: () => request<SessionItem[]>("/sessions", undefined, METADATA_TIMEOUT_MS),
   // Web chat attaches to a research project on the first research save (#2518).
-  createSession: (title?: string, modelSelection?: ModelChoice) => request<SessionItem>("/sessions", { method: "POST", body: JSON.stringify({ title: title || "", config: { attach_policy: "auto", model_selection: modelSelection } }) }),
+  createSession: (title?: string, modelSelection?: ModelChoice, attachPolicy: "auto" | "explicit" = "auto") => request<SessionItem>("/sessions", { method: "POST", body: JSON.stringify({ title: title || "", config: { attach_policy: attachPolicy, model_selection: modelSelection } }) }),
   getSessionProject: (sid: string) =>
     request<{ project: SessionProject | null }>(`/sessions/${encodeURIComponent(sid)}/project`),
   /** Pin a project to an idle session, or detach it with null; 409 while a turn runs or input waits. */
@@ -1340,6 +1352,10 @@ export const api = {
     withAuthTicket(`${BASE}/alpha/compare/${encodeURIComponent(jobId)}/stream`),
 
   // Options Lab
+  optionsTimeSurface: (body: OptionsPayoffRequest, signal: AbortSignal) =>
+    request<TimeSurface>("/options/time-surface", {
+      method: "POST", body: JSON.stringify(body), signal,
+    }),
   analyzeOptionsPayoff: (body: OptionsPayoffRequest, signal?: AbortSignal) =>
     request<OptionsPayoffResponse>("/options/payoff", {
       method: "POST",
@@ -1878,7 +1894,7 @@ export interface RunDetailParams {
   chart_symbol?: string;
 }
 
-export interface PriceBar {
+export interface ObservedBar {
   time: string;
   timestamp?: string;
   code?: string;
@@ -1886,6 +1902,10 @@ export interface PriceBar {
   high: number;
   low: number;
   close: number;
+  volume: number | null;
+}
+
+export interface PriceBar extends ObservedBar {
   volume: number;
 }
 
@@ -1900,8 +1920,13 @@ export interface TradeMarker {
   text?: string;
 }
 
-export interface EquityPoint {
+export interface EquitySample {
   time: string;
+  equity: string | number | null;
+  benchmark_equity?: string | number | null;
+}
+
+export interface EquityPoint extends EquitySample {
   equity: string | number;
   drawdown: string | number;
 }
@@ -3072,6 +3097,7 @@ export interface ShadowSessionGap {
   dividend_effect: number; fractional_cash: number; unexplained: number
 }
 export interface Comparison {
+  first_late_decision?: string;
   opening_basis?: "portfolio_snapshot" | "journal" | "unknown";
   activity_source?: "journal";
   journal_version?: string

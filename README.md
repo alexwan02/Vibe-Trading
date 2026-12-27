@@ -81,10 +81,21 @@
 </p>
 
 ## 📰 News
+- **2026-12-26** 📊 **24 updates to company research and strategy testing.** Compare peers, track revisions to earnings guidance and annual reports, check citations and revisit your thesis as new financials or assumptions change a valuation. Backtests can size positions by the discount to estimated value. Use historical index membership and economic data available at the time to reproduce published strategies and test new factors. Compare strategy versions across backtests, out-of-sample tests and paper trading. Check for missing prices and look-ahead bias, vary start dates and capital, trace decisions to fills and verify exported reports. You can also compare one AI analyst with a team, score event forecasts, set price alerts, schedule research and track holdings. [Explore 10 company research and 14 quantitative research updates](guides/research-2026-12-26.md).
+
+- **2026-12-25** 🔎 **Ask about a price without leaving the chart.** Switch from Chat to **Research workspace**, open a holding and select a daily close or a date range to draft a question. Drag panels side by side and resize the workspace. Switch back to a chat to recover its chart selection and evidence until you reload the page.
+  - **Markets and news.** The home page pairs daily index candles with the three latest headlines. Open the globe for market hours, company news and SEC filings. Select **Market news** in the sidebar to read a summary and open the original article.
+  - **Voice.** In Web and Desktop, turn on **Listen to news** under Settings → Market pulse to hear the latest three headlines and new arrivals in a local system voice. Playback is off by default. With [Whisper installed on the API server](guides/cli-and-api.md#voice-input-in-chat-and-the-research-workspace), you can also dictate a draft or look up a chart by voice.
+  - **Research and options.** Compare sector ETFs on shared dates, vary earnings per share and P/E assumptions, and collect evidence for and against a thesis. Compare call and put activity by strike, rotate the implied volatility surface and see how profit and loss change with price and time.
+  - **Results and schedules.** Check the latest linked backtest on each project, break down returns by account and pause new scheduled research while deliveries and system jobs continue.
+
 - **2026-12-24** 📊 **Compare strategies and closing prices on shared dates.** Choose two dates below the equity chart to see each strategy’s return and the gap in percentage points. In chat, move the end date to compare verified daily closes in their original currencies. Each comparison uses dates with observations for every series.
   - **Research and options.** Explore the strongest positive or negative correlations. In Desk, see which required steps are still open and how many attempts were made. In Options Lab, choose a spot price and implied volatility to inspect the pre-expiry P&L and the difference from the baseline strategy.
   - **Trades and accounts.** Filter backtest fills by reason, symbol and side, then export all matches. Replay recorded paper account values and drawdowns at 1×, 2× or 4×. Search holdings by account or currency and expand a journal to verify its full source and version IDs.
   - **Settings and files.** Jump to a setting by name, check attachment names in queued messages and identify exported reports by symbol and version.
+
+<details>
+<summary>Earlier news</summary>
 
 - **2026-12-23** 🔎 **Find a previous answer even if you forgot the chat title.** Search message text from the sidebar or press Ctrl+K (⌘K on Mac). In a long chat, open **Jump to a question** beside the model picker, type a keyword and press Enter to go to the most recent matching question.
   - **Daily prices in chat.** When a lookup returns a complete, verified daily series, the chart shows the source, dates and first and last closing prices. It leaves out warm-up data and prices after the requested end date.
@@ -95,9 +106,6 @@
 - **2026-12-22** 🧭 **Follow a backtest in chat and jump straight to the results.** Chat highlights each stage as the engine checks your configuration, runs the simulation and collects results. Stage labels are available in all 11 languages. When the answer has at least three headings, open the table of contents to jump straight to a section such as trading costs or drawdown.
   - **Research workspace.** New illustrations mark empty views in Reports, Compare, Portfolio and Scheduled Research. If you cancel while the model is starting, you can ask another question in the same chat immediately.
   - **Error messages and trading safeguards.** The agent masks sensitive details before saving failure reasons. In the [interactive CLI](guides/cli-and-api.md), type `yes` to confirm `/resume`. If another global trading halt takes effect while you’re deciding, your confirmation leaves it in place.
-
-<details>
-<summary>Earlier news</summary>
 
 - **2026-12-21** 📊 **Web UI improvements across research and trading.** Improved backtest reports, interactive charts, strategy comparisons, paper trading, portfolio management and settings. Charts preserve zoom when switching indicators, long backtests show the full equity curve period, and financial data displays with greater precision. Also fixed chat session handling, CLI error reporting and backend startup overhead.
 
@@ -957,6 +965,8 @@ Thank you for the reports, reproductions and fixes behind this release.
 <a href="https://github.com/HKUDS/Vibe-Trading/graphs/contributors"><img src="https://contrib.rocks/image?repo=HKUDS/Vibe-Trading" alt="Vibe-Trading contributor avatars" /></a>
 
 ## Disclaimer
+
+**Vibe-Trading has never issued a token and will not issue one.** We do not endorse any token that uses our name or logo, even if its listing links to this repository.
 
 Vibe-Trading is research and trading software. It is not investment advice, holds no funds, and runs no execution venue. Trading through a broker channel you explicitly authorize (e.g. Robinhood Agentic Trading) happens only within the limits you set and which you can halt at any time. This broker-trading capability is experimental and not verified by us against a real broker account — use it at your own risk. Past performance does not guarantee future results.
 

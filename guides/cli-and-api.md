@@ -88,6 +88,10 @@ vibe-trading --upload report.pdf
 Use `desk inspect PRESET` to see inputs, `desk runs` to list runs, and `desk show RUN_ID` or `desk cancel RUN_ID` to inspect or stop one.
 In chat, `/desk run` returns a run ID immediately. Use `vibe-trading desk compose "Compare two ETFs"` to save an editable workflow. MCP clients can use `run_desk` with action `roles`, `compose`, or `run` and `desk_runs` to list, inspect, read, or cancel runs.
 
+In the web app, enter a question in Desk, review the saved plan and start the run from that page. Open a recent report to browse its recorded sources. A matching price in a source does not establish that every claim in the report was verified. The source path toggle changes the display only. Downloads retain the original Markdown.
+
+To save research in a specific project, open the active project and choose **Ask the research assistant**. Edit the question before sending. The app pins the new session to that project before sending the request. Check the project's Notes list for the saved result.
+
 Use `vibe-trading desk retry <id> --resume` or `/desk retry <id> --resume` to keep completed Desk steps.
 Omit the resume flag for a fresh run. Agent and MCP clients can call
 `desk_runs` with `action="retry"` or `action="resume"`.
@@ -396,6 +400,20 @@ Start the worker on the same awake computer and with the same absolute `VIBE_TRA
 
 While online the worker also takes eligible duplex calls to stateless built-in research tools and backtests in session run directories. Closing the API leaves accepted jobs and their receipts intact. It can interrupt the conversation waiting for them. Check the inbox after reconnecting. The worker applies its own tool policy again. The worker can also take non-broker MCP tools explicitly listed in the operator's `readonlyTools` in `agent.json`. The worker resolves the server locally, checks the configuration fingerprint and rediscovers the matching tool schema without an interactive sign-in. Server hints alone do not qualify. Session-bound tools, broker calls, other writes and the recurring scheduler retain their original execution paths. A lost worker leaves interrupted work for inspection. It cannot resume an in-flight model call.
 
+### US daily close alerts
+
+Choose **Event rules → US daily close change**, enter a US ticker and a percentage, and choose the research to run. For a decline of at least 3%, select **Falls by at least** and type **3**. Approval is the default. With **auto**, the first check can immediately start the selected research, including potentially paid AI work. Results appear in the inbox. Configure external delivery separately in **Task notifications**.
+
+With the inbox worker online, a new rule compares the two most recent completed US sessions with a 30-minute allowance after the close. Subsequent checks follow US trading days, including early closes. The comparison uses yfinance closes adjusted for dividends and splits. Intraday movements do not trigger alerts. On reconnect the worker checks the latest eligible pair only, skips days already processed and retries missing prices after 15 minutes. The follow-up study ends on the later session date. Pausing a rule stops future checks. The owner can still reopen verified completed price studies and backtests in notification history. Paused rules cannot authorize outbound delivery.
+
+The equivalent CLI rule uses a signed percentage for `lte`. POST the same JSON to `/api/inbox/rules`. After the first check, `inbox status`, `GET /api/inbox` and the Agent inbox show the last check under `rules[].check`. This includes status, last successful trading date and percentage change, next check in Unix seconds and the matching task ID when available.
+
+```bash
+vibe-trading inbox subscribe '{"source":"local","topic":"close_return_pct","symbol":"MSFT.US","operator":"lte","threshold":-3,"mode":"review","kind":"research","days":365}'
+```
+
+### Alerts on completed research and portfolio changes
+
 For example, from another terminal run
 
 ```bash
@@ -404,7 +422,7 @@ vibe-trading inbox submit '{"kind":"research","symbol":"AAPL.US","start":"2025-0
 vibe-trading inbox status
 ```
 
-Local rules evaluate completed research (first-to-last close return in percentage points), single-symbol backtests (signed drawdown in percentage points, topic `drawdown_pct`) or [weight changes on Portfolio refresh](portfolio-and-brokers.md#research-a-change-in-portfolio-weight) (`portfolio_weight_pp`). They do not poll markets. Generated jobs cannot trigger another job. The standalone actions use yfinance US daily bars, with a fixed long/cash MA20/60 backtest, 150 calendar days of warm-up, USD 100,000 and 5 bps slippage. No order tools are available to an event.
+Other local rules evaluate completed research (first-to-last close return in percentage points, topic `return_pct`), single-symbol backtests (signed drawdown in percentage points, topic `drawdown_pct`) or [weight changes on Portfolio refresh](portfolio-and-brokers.md#research-a-change-in-portfolio-weight) (`portfolio_weight_pp`). They do not poll markets. Generated jobs cannot trigger another job. The standalone actions use yfinance US daily bars, with a fixed long/cash MA20/60 backtest, 150 calendar days of warm-up, USD 100,000 and 5 bps slippage. No order tools are available to an event.
 
 Inbox research keeps the original start and end dates even when a worker runs later. Daily prices and Agent indicators use the selected instrument and source. Before computing indicators or saving a CSV, the tools require ordered, unique dates within the inclusive window and positive, finite closes. A weekend cutoff uses the last available bar without filling missing days. A short window can leave longer indicators unavailable. These checks do not establish that every session is present or that historical data has never been revised. The separate strategy backtest still uses its warm-up period.
 
@@ -527,6 +545,35 @@ Interactive docs are available at `http://localhost:8899/docs` in keyless
 loopback development mode. When `API_AUTH_KEY` is configured, `/docs` and
 `/redoc` are disabled; authenticated tooling can fetch `/openapi.json` with an
 `Authorization: Bearer <key>` header.
+
+### Market pulse and the research workspace
+
+On the home page, headlines and daily index candles share a row. On narrow screens, switch between Market news and Market pulse above the feed. Headlines include publisher excerpts when available. The Chinese interface requests the China news feed. Other languages show SPY headlines. Each index has its own trading date. If any session lacks a valid open, high or low, the chart shows closing prices as a line. Select a chart to draft a question or select an index name to open its chart in the workspace.
+
+The home timeline shows the three most recent results by publication time. Open Market news below Research projects in the sidebar, or press Cmd+K or Ctrl+K and search for news. Select Market news on the home page for the full feed or a headline to read its publisher excerpt and open the original. Each refresh requests up to 20 results from Eastmoney (财经 search, newest first) or Yahoo (SPY), removes duplicate URLs and sorts the results by publication time. This is a provider search, not a complete news archive. A selected story stays open when new results arrive. Open Market details using the globe icon to rotate the map, check market hours, look up company news or inspect SEC filing dates.
+
+In Web and Desktop, select the speaker beside Market news to hear the latest three headlines and then new arrivals. Read aloud on a story plays just that item and replaces any ongoing broadcast. The player stays available across pages. Use Settings → Market pulse to start or stop the broadcast, change speed, include summaries or stop playback on navigation. Speech starts only on request and stops on reload. The microphone pauses playback during recording. The app uses a local system voice for Chinese or English, depending on the feed. If no matching local voice is available, install one on the device or try another browser. Hidden tabs pick up new headlines when they become visible again.
+
+Public index snapshots can be reused for 30 seconds. Refresh bypasses that cache. Home index prices refresh every minute by default. Switch Auto off under Market pulse in Settings to stop periodic price requests. The choice is saved in this browser. Workspace chart refresh remains opt-in. Active news feeds and market clocks refresh once a minute. Timers skip hidden tabs and offline periods. Historical chat charts and selected prices stay fixed.
+
+Switch between Chat and Research workspace above the conversation. Drag the divider or use Panel width. Drag a panel by its handle to reorder it or dock it beside another panel. The browser saves layout preferences. Returning to a conversation restores its symbol, chart range and evidence from memory for up to 20 conversations while the chat page stays mounted. Reloading clears those observations.
+
+For supported daily close comparison tables, the agent checks the reported percentages against the current turn's market data summaries. A discrepancy adds a dated, sourced calculation below the original answer. Unverified session coverage is labelled. This check does not validate free-form claims or predictions.
+
+### Voice input in chat and the research workspace
+
+Install the optional model in the API server environment and download its weights once as the server user.
+
+```bash
+python -m pip install ".[voice]"
+python -c "from faster_whisper.utils import download_model; download_model('small')"
+```
+
+Restart the server. In the main chat, click the microphone to dictate up to ten seconds. Click Stop recording to finish early or Cancel to discard the recording. The transcript is appended to the current draft for review. Existing attachments stay in place. Changing conversations discards pending dictation.
+
+For a chart, open Research workspace → Voice chart on localhost or HTTPS and allow microphone access. Say a name or ticker in the interface language. Stop recording or wait ten seconds. Check the editable search term, choose Search, then select a listing to load its chart.
+
+The browser sends mono 16 kHz signed 16-bit little-endian PCM to `POST /api/market/transcribe?language=en`. **Audio goes to your configured API server**, which may run on another machine. The server uses cached Whisper small on CPU, accepts one recording at a time and does not save the recording. The first request loads the model. Only the search step sends the edited term to the configured symbol resolver via `POST /api/market/symbols`. A recording never submits a chat message or order. Typed chart codes work without the voice extra.
 
 ### Migrating Swarm API clients to Desk
 

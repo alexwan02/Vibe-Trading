@@ -1,3 +1,5 @@
+import { sessionTitle } from "@/lib/presentation/sessionTitle";
+import { NewsPlayer } from "@/components/chat/NewsPlayer";
 import "./sidebar.css";
 import { userError } from "@/lib/presentation/errors";
 import { ComposerDrafts } from "@/components/chat/ComposerDrafts";
@@ -119,7 +121,7 @@ export function Layout() {
   const isAgentPage = pathname === "/" || pathname.startsWith("/agent");
   const listedTitle = isAgentPage && activeSessionId
     ? sessions.find(session => session.session_id === activeSessionId)?.title : null;
-  const browserTitle = listedTitle || (isAgentPage && !activeSessionId ? t("layout.newChat") : pageTitle);
+  const browserTitle = sessionTitle(listedTitle, t("scheduled.listTitle")) || (isAgentPage && !activeSessionId ? t("layout.newChat") : pageTitle);
   useEffect(() => {
     const apply = () => {
       if (!(document.hidden && document.title.startsWith("● ")))
@@ -224,6 +226,7 @@ export function Layout() {
           style={{ "--empty-date": JSON.stringify(t("reports.chooseDate")) } as React.CSSProperties}>
             <ComposerDrafts><Outlet /></ComposerDrafts>
         </main>
+        <NewsPlayer/>
       </div>
     </div>
   );
