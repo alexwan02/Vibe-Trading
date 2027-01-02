@@ -501,7 +501,14 @@ class _ReadEvidenceTool(BaseTool):
                 "Evidence reads matched none of the requested fields; available paths include: "
                 + "; ".join(f"{key}: {shown}" for key, shown in hints.items())
             )
-        result = _encode_read(entries, **({"missing": missing, "available_paths": hints} if missing else {}))
+        result = _encode_read(entries)
+        if missing and len(result) <= TOOL_RESULT_LIMIT:
+            # Optional guidance must never displace a readable observation.
+            for extra in ({"missing": missing, "available_paths": hints}, {"missing": missing}):
+                annotated = _encode_read(entries, **extra)
+                if len(annotated) <= TOOL_RESULT_LIMIT:
+                    result = annotated
+                    break
         if offset or len(result) > TOOL_RESULT_LIMIT:
             key = ids[0]
             if not paths and len(entries) == 1 and isinstance(entries[key], str):
@@ -657,7 +664,10 @@ class _CaptureTool(_WorkspaceTool):
 
 
 def _error(reason: str) -> str:
-    return json.dumps({"status": "error", "error": reason})
+    result = json.dumps({"status": "error", "error": reason})
+    if len(result) > TOOL_RESULT_LIMIT:
+        return json.dumps({"status": "error", "error": "Request fewer IDs or narrower field paths"})
+    return result
 
 
 def capture_registry(

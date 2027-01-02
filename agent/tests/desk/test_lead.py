@@ -2700,3 +2700,22 @@ def test_node_override_controls_transport(sandbox, monkeypatch, tokens, expected
     view = _await_finish(sandbox, run_id)
     assert view.subtasks
     assert len(calls) == expected_calls
+
+
+def test_read_evidence_hints_never_displace_valid_data(tmp_path):
+    from src.config.limits import TOOL_RESULT_LIMIT
+
+    value = "x" * (TOOL_RESULT_LIMIT - 75)
+    key, _, read = _evidence_reader(tmp_path, {"notes": value, "volume": 10})
+    result = read.execute(ids=[key], fields=["notes", "missing"])
+    assert len(result) <= TOOL_RESULT_LIMIT
+    assert json.loads(result)["evidence"] == {key: {"notes": value}}
+
+
+def test_read_evidence_limits_error_hints(tmp_path):
+    from src.config.limits import TOOL_RESULT_LIMIT
+
+    key, _, read = _evidence_reader(tmp_path, {"x" * TOOL_RESULT_LIMIT: 1})
+    result = read.execute(ids=[key], fields=["missing"])
+    assert len(result) <= TOOL_RESULT_LIMIT
+    assert json.loads(result)["status"] == "error"
