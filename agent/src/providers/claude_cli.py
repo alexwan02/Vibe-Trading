@@ -37,6 +37,7 @@ _MAX_RETRIES = 3
 _MAX_OUTPUT_ENV = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
 _OUTPUT_LIMIT_MARKER = "output token maximum"
 _CONTINUATION_PREFIX = "Output token limit hit."
+_SCHEMA_TOOL = "StructuredOutput"
 _POLL_INTERVAL_S = 0.5
 _HEARTBEAT_S = 1.0
 
@@ -75,13 +76,15 @@ _PROTOCOL = (
     "them, and never interpret their refusal as host tools being unavailable. "
     "Respond with action=tool_calls and the calls you "
     "want (name + arguments that match the tool's JSON schema), or action=final "
-    "with your complete answer in content once you have what you need.\n"
+    "with your complete answer in content once you have what you need. "
+    "Call StructuredOutput directly; do not write the answer as plain text first.\n"
     "Available tools (OpenAI function format):\n"
 )
 _FINAL_ONLY = (
     "\n\n## Output protocol\n"
     "No tools are available in this turn. Respond with action=final and your "
-    "complete answer in content."
+    "complete answer in content. Call StructuredOutput directly; do not write "
+    "the answer as plain text first."
 )
 
 # Where the native Claude Code installer puts the executable; checked last.
@@ -358,6 +361,7 @@ def _run_cli(
     if not isinstance(payload.get("structured_output"), dict):
         raise RuntimeError("claude -p returned no structured_output")
     payload["assistant_text"] = _assistant_text(result.get("assistant") or [])
+    payload["native_tools"] = _native_tool_names(result.get("assistant") or [])
     return payload
 
 
@@ -404,6 +408,18 @@ def _capped_usage(first_reply: dict[str, Any], max_output_tokens: int) -> dict[s
     return usage
 
 
+def _native_tool_names(events: list[Any]) -> list[str]:
+    """Name the tools the model called inside the CLI other than the schema tool."""
+    names = (
+        block.get("name")
+        for event in events
+        if isinstance(event, dict) and event.get("type") == "assistant"
+        for block in ((event.get("message") or {}).get("content") or [])
+        if isinstance(block, dict) and block.get("type") == "tool_use"
+    )
+    return list(dict.fromkeys(name for name in names if isinstance(name, str) and name != _SCHEMA_TOOL))
+
+
 def _usage(payload: dict[str, Any]) -> dict[str, Any]:
     usage = payload.get("usage") or {}
     creation = usage.get("cache_creation") or {}
@@ -425,14 +441,13 @@ def _usage(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _native_attempt_reason(payload: dict[str, Any]) -> str:
-    """Identify a native tool attempt without parsing the model's prose."""
+    """Identify a native tool attempt from the CLI's tool_use events."""
+    # num_turns cannot tell: the CLI adds a turn of its own when it makes the
+    # model retry for the structured output after a text-only reply.
     if payload.get("permission_denials"):
         return "permission_denials is non-empty"
-    turns = payload.get("num_turns")
-    if isinstance(turns, int) and turns > 2:
-        # Only extra turns suggest a native tool attempt when denials are absent.
-        return f"num_turns={turns}"
-    return ""
+    names = payload.get("native_tools") or []
+    return f"native tool use: {', '.join(names)}" if names else ""
 
 
 def _decide(

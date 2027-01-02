@@ -197,7 +197,33 @@ def verbose_payload(
         assistant("msg_text", {"type": "text", "text": text}),
         {"type": "user", "message": {"content": [{"type": "text", "text": "Use StructuredOutput."}]}},
         assistant("msg_schema", {"type": "tool_use", "name": "StructuredOutput", "input": structured}),
-        payload(structured),
+        {**payload(structured), "num_turns": 3},
+    ]
+    return {"raw": "\n".join(json.dumps(event) for event in events)}
+
+def native_attempt_payload(structured: dict[str, Any], *, tool_name: str = "Bash") -> dict[str, Any]:
+    """Build a ``stream-json`` event stream where the model called a tool inside the CLI.
+
+    Args:
+        structured: The ``structured_output`` object the model returned afterwards.
+        tool_name: Tool the model tried to call natively.
+
+    Returns:
+        A fake-CLI reply whose ``raw`` is one JSON event per line.
+    """
+    events = [
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "message": {"id": "msg_native", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": tool_name, "input": {}},
+        ]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": True,
+             "content": f"No such tool available: {tool_name}"},
+        ]}},
+        {"type": "assistant", "message": {"id": "msg_schema", "content": [
+            {"type": "tool_use", "id": "toolu_2", "name": "StructuredOutput", "input": structured},
+        ]}},
+        {**payload(structured), "num_turns": 3},
     ]
     return {"raw": "\n".join(json.dumps(event) for event in events)}
 

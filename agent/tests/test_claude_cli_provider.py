@@ -21,7 +21,9 @@ from src.providers import claude_cli
 from src.providers.registry import get_provider_capabilities
 from src.providers.chat import ChatLLM
 from src.run_store.models import public_provider_metadata
-from tests.claude_cli_helpers import install_fake_cli, payload, tool, use_provider, verbose_payload
+from tests.claude_cli_helpers import (
+    install_fake_cli, native_attempt_payload, payload, tool, use_provider, verbose_payload,
+)
 
 _PROVIDERS_JSON = (
     Path(__file__).resolve().parents[1] / "src" / "providers" / "llm_providers.json"
@@ -220,11 +222,9 @@ def test_final_without_content_is_fed_back_and_retried(fake_cli) -> None:
 
 
 def test_native_attempt_is_fed_back_with_the_original_prompt(fake_cli) -> None:
-    first = payload({"action": "final", "content": "No such tool available"})
-    first["num_turns"] = 3
     set_replies, calls = fake_cli
     set_replies(
-        {"payload": first},
+        native_attempt_payload({"action": "final", "content": "No such tool available"}),
         {
             "payload": payload(
                 {
@@ -269,10 +269,8 @@ def test_permission_denials_are_fed_back_instead_of_accepting_final(fake_cli) ->
 
 
 def test_repeated_native_attempts_exhaust_the_existing_retry_budget(fake_cli) -> None:
-    reply = payload({"action": "final", "content": "tools are broken"})
-    reply["num_turns"] = 3
     set_replies, calls = fake_cli
-    set_replies({"payload": reply})
+    set_replies(native_attempt_payload({"action": "final", "content": "tools are broken"}))
 
     with pytest.raises(RuntimeError, match="native tool calls kept bypassing"):
         claude_cli.ClaudeCliLLM(policy=ToolPolicy.from_config(get_env_config()), tools=[tool("get_market_data")]).invoke(
@@ -303,7 +301,6 @@ def test_valid_structured_calls_are_not_retried_after_native_metadata(fake_cli) 
 
 def test_single_turn_final_answer_does_not_trigger_native_retry(fake_cli) -> None:
     reply = payload({"action": "final", "content": "done"})
-    reply["num_turns"] = 1
     reply["permission_denials"] = []
     set_replies, calls = fake_cli
     set_replies({"payload": reply})
@@ -320,7 +317,6 @@ def test_structured_output_turn_final_answer_does_not_trigger_native_retry(
     fake_cli,
 ) -> None:
     reply = payload({"action": "final", "content": "done"})
-    reply["num_turns"] = 2
     reply["permission_denials"] = []
     set_replies, calls = fake_cli
     set_replies({"payload": reply})
@@ -331,6 +327,29 @@ def test_structured_output_turn_final_answer_does_not_trigger_native_retry(
 
     assert message.content == "done"
     assert len(calls()) == 1
+
+
+def test_schema_enforcement_turn_is_not_a_native_attempt(fake_cli) -> None:
+    # Observed CLI shape: text-only reply, enforcement nudge, then StructuredOutput.
+    set_replies, calls = fake_cli
+    set_replies(verbose_payload("Hold the position.", {"action": "final", "content": "Hold the position."}))
+
+    message = claude_cli.ClaudeCliLLM(policy=ToolPolicy.from_config(get_env_config()), tools=[tool("get_market_data")]).invoke(
+        [{"role": "user", "content": "x"}]
+    )
+
+    assert message.content == "Hold the position."
+    assert len(calls()) == 1
+
+
+def test_host_tool_called_natively_is_named_in_the_error(fake_cli) -> None:
+    set_replies, _ = fake_cli
+    set_replies(native_attempt_payload({"action": "final", "content": "done"}, tool_name="delegate"))
+
+    with pytest.raises(RuntimeError, match="native tool use: delegate"):
+        claude_cli.ClaudeCliLLM(policy=ToolPolicy.from_config(get_env_config()), tools=[tool("delegate")]).invoke(
+            [{"role": "user", "content": "x"}]
+        )
 
 
 def test_final_never_echoes_the_structured_output_as_content(fake_cli) -> None:
@@ -371,6 +390,7 @@ def test_turn_without_tools_only_allows_final(fake_cli) -> None:
     assert "see above" in schema["properties"]["content"]["description"]
     assert args[args.index("--tools") + 1] == ""
     assert "--strict-mcp-config" in args and "--restricted" in args
+    assert "Call StructuredOutput directly" in calls()[0]["system"]
 
 
 def test_history_renders_tool_calls_and_results(fake_cli) -> None:
