@@ -123,6 +123,60 @@ def test_final_answer_maps_to_content(fake_cli, monkeypatch) -> None:
     assert not response.has_tool_calls
 
 
+def _stream(text: str, structured: dict) -> dict:
+    return {
+        "raw": "\n".join(
+            json.dumps(event)
+            for event in (
+                {"type": "system", "subtype": "init"},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "thinking", "thinking": ""},
+                    {"type": "text", "text": text},
+                ]}},
+                payload(structured),
+            )
+        )
+    }
+
+
+def test_final_answer_written_as_text_is_not_dropped(fake_cli) -> None:
+    set_replies, _ = fake_cli
+    report = "## Decision\n\nHold the position; the rebound has no volume confirmation."
+    set_replies(_stream(report, {"action": "final", "content": "See the report above."}))
+
+    message = claude_cli.ClaudeCliLLM(policy=ToolPolicy.from_config(get_env_config())).invoke([{"role": "user", "content": "hi"}])
+
+    assert message.content == report
+
+
+def test_full_content_wins_over_shorter_preamble_text(fake_cli) -> None:
+    set_replies, _ = fake_cli
+    answer = "## Decision\n\nHold the position; the rebound has no volume confirmation."
+    set_replies(_stream("Here is my answer.", {"action": "final", "content": answer}))
+
+    message = claude_cli.ClaudeCliLLM(policy=ToolPolicy.from_config(get_env_config())).invoke([{"role": "user", "content": "hi"}])
+
+    assert message.content == answer
+
+
+def test_tool_call_turn_ignores_assistant_text(fake_cli, monkeypatch) -> None:
+    set_replies, _ = fake_cli
+    set_replies(_stream(
+        "I will fetch the latest price before answering in full detail.",
+        {"action": "tool_calls", "content": "", "tool_calls": [
+            {"name": "get_market_data", "arguments": {"codes": ["03988.HK"]}},
+        ]},
+    ))
+    use_provider(monkeypatch)
+
+    response = ChatLLM(policy=ToolPolicy.from_config(get_env_config())).stream_chat(
+        [{"role": "user", "content": "price?"}], tools=[tool("get_market_data")],
+    )
+
+    assert response.has_tool_calls
+    assert response.content == ""
+
+
 def test_event_stream_uses_the_result_message(fake_cli) -> None:
     set_replies, _ = fake_cli
     result = payload({"action": "final", "content": "close 6.125"})
